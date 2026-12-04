@@ -1,4 +1,5 @@
 """Helper method to format context items for retrieval."""
+import time
 from typing import List
 
 def _format_context_items(self, items: List) -> str:

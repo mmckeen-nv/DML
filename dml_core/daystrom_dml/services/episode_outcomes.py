@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import statistics
+import time
 
 from ..contracts.agent_episode import (
     AgentEpisodeError, QUALITY_PAIRS, TERMINAL_VERSION, canonical_json, decode_json,
@@ -99,6 +100,42 @@ input and output usage unknown. No maintenance model is used by this harness.
     if latency_ms < known_latency:
         raise AgentEpisodeError("Total latency cannot be below its serial measured operations")
     return decode_json(canonical_json(terminal))
+
+
+def outcome_memory_payload(terminal, *, outcome=None):
+    """Map a validated terminal episode outcome to an agentic memory payload.
+
+    M11 F6: the terminal keeps its provenance (task/episode ids) and outcome
+    typing so the adapter can ingest it as a gated scratch record. Token
+    totals stay consumer-reported: ``None`` when the episode left usage
+    unknown, never zero-filled.
+    """
+    validate_terminal(terminal)
+    if outcome is None:
+        outcome = "success" if terminal["success"] else "fail"
+    if outcome not in ("success", "fail", "partial"):
+        raise AgentEpisodeError("outcome must be one of success, fail, partial")
+    text = (
+        f"Episode {terminal['episode_id']} task {terminal['task_id']} "
+        f"terminal outcome={outcome} status={terminal['status']} "
+        f"evidence_digest={terminal['evidence_digest']}"
+    )
+    meta = {
+        "kind": "observation",
+        "phase": "reflect",
+        "outcome": outcome,
+        "episode_status": terminal["status"],
+        "evidence_digest": terminal["evidence_digest"],
+        "input_tokens": terminal["input_tokens"],
+        "output_tokens": terminal["output_tokens"],
+        "provenance": {
+            "task_id": terminal["task_id"],
+            "step_id": "terminal",
+            "episode_id": terminal["episode_id"],
+            "timestamp": time.time(),
+        },
+    }
+    return {"text": text, "kind": "observation", "meta": meta}
 
 
 def summarize_episode_outcomes(terminals):
