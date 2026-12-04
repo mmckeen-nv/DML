@@ -127,6 +127,8 @@ def recent_context_items(
     selected = []
     for item in tuple(candidates):
         meta = item.meta or {}
+        if meta.get("summary_stale"):
+            continue
         if suppression_reason(
             meta, now=request.as_of,
             include_quarantined=request.include_quarantined,
@@ -148,6 +150,38 @@ def recent_context_items(
         max(1, request.top_k), selected,
         key=lambda item: (item.timestamp, -item.id),
     )
+
+
+def serving_level_report(items: Sequence[MemoryItem]) -> dict:
+    """Report the abstraction level actually served for a retrieval result.
+
+    Makes the gist-first contract observable: each entry exposes the served
+    level, fidelity, and lineage handles (``source_ids``) for drill-down, and
+    the summary flags whether any served item is a gist rather than a raw
+    record.
+    """
+
+    entries = []
+    for item in tuple(items):
+        source_ids = [
+            int(source_id)
+            for source_id in (item.summary_of or [])
+            if source_id != item.id
+        ]
+        entries.append({
+            "id": int(item.id),
+            "level": int(item.level),
+            "fidelity": float(item.fidelity),
+            "serving": "gist" if source_ids else "record",
+            "source_ids": source_ids,
+        })
+    return {
+        "schema_version": "dml-serving-level-report-v1",
+        "count": len(entries),
+        "max_level": max((entry["level"] for entry in entries), default=0),
+        "served_gist": any(entry["serving"] == "gist" for entry in entries),
+        "items": entries,
+    }
 
 
 def suppressed_context_items(
