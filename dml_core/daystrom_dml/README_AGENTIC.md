@@ -102,6 +102,21 @@ dml:
     strict_mode: true               # Fail closed on invalid entries
 ```
 
+These keys are enforced by `PromotionPipeline.from_config(config, ...)`, which
+accepts the nested mapping above, a top-level `agentic_promotion` mapping, or
+dotted `dml.agentic_promotion.<key>` keys. Nested keys take precedence over the
+legacy top-level `commitment_threshold` / `dml.commitment_threshold` keys;
+unknown keys or invalid values raise `ValueError` fail-closed rather than being
+silently ignored. Every promotion rejection is typed
+(`AgenticMemoryRejected`, with the failed field named), logged, and available
+on `pipeline.last_rejection` / `pipeline.rejections`; rejected writes are never
+silently dropped.
+
+Known limitation (wave-2 wiring): the legacy `DMLAdapter` path still reads only
+the legacy top-level threshold keys and hardcodes the other two values;
+constructing the pipeline via `from_config` is required until the adapter is
+rewired.
+
 ## Memory Schema
 
 Agentic memories have structured metadata:
