@@ -117,6 +117,35 @@ Fairness is byte-level: `event_stream_digest` = `sha256(events.jsonl)`, recorded
 in the manifest and compared across arms (the `runner_transport_native.py`
 parity pattern).
 
+## Running the gate
+
+`runner.py` is the measurement instrument that executes both arms over the
+identical bytes and fills every query's `answer_record`:
+
+```
+python -m scripts.m11_longhaul.runner --workload WORKLOADS/longhaul --out EVIDENCE/longhaul --seed 0
+python -m scripts.m11_longhaul.runner --workload WORKLOADS/longhaul --dry-run
+```
+
+The runner verifies the seal first (fail-closed), ingests both arms, replays
+`aging_schedule` through the sim-clock aging hook, then asks every query at
+`query_at`. The lattice arm answers gist-first via `retrieve_context` (with a
+scoped operator-history pass for `requires_lineage` queries); the RAG arm
+answers from the baseline's presented evidence window. Cookbook queries run
+twice for the lattice (full arm vs an ablation arm built without
+cookbook-kind events); `detail_drilldown` queries additionally run in a
+degraded pass (empty lattice, F5 drill-down over a full raw event archive).
+Evidence: `answers.jsonl` (one row per query/arm/pass), `summary.json`
+(per-measurement aggregates + the five gate verdicts against the charter's
+predeclared directions), `SHA256SUMS.txt`. The runner makes no model calls,
+keeps unknown token counts `None`, and never writes inside the workload
+directory.
+
+Note: the RAG arm admits events under topic-qualified fact keys
+(`<topic>/<fact_key>`) because the baseline's admission contract requires
+(scope, source, fact) uniqueness and `note_k` keys are topic-relative; the
+ingested bytes are unchanged (parity digest is over the file).
+
 ## Determinism and the seal
 
 One `random.Random(seed)` drives every choice in fixed order; topic RNGs are

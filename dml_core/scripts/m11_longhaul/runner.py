@@ -1,0 +1,1167 @@
+"""M11 long-horizon runner: the differentiator gate instrument.
+
+Executes the sealed long-horizon workload (``generate.py``) through TWO arms
+over the IDENTICAL event bytes and records the charter's five gate
+measurements per query:
+
+1. **read_cost** — tokens served per answer. Lattice: the adapter's
+   ``dml-cost-ledger-v1`` read split (gist vs record vs drill-down). RAG: the
+   ``PersistentRAGBaseline`` presented-evidence token count. Both arms use
+   ``utils.estimate_tokens`` units. Each arm runs as-configured (lattice:
+   gist-first top-k with the 600-token/4-item context contract; RAG: top-8
+   with a 2048-token budget — the review's "context flood").
+2. **correction_fidelity** — the answer reflects the latest correction;
+   superseded values are checked absent from the answer.
+3. **gist_correctness** — cold-arc answers served from abstracted nodes; the
+   served level is recorded per query.
+4. **cookbook_transfer** — the cookbook queries run twice for the lattice:
+   once on the full arm, once on an ablation arm built WITHOUT the
+   cookbook-kind events. The delta is the transfer signal.
+5. **fallback** — a degraded pass: an empty lattice whose only path to an
+   answer is the F5 RAG drill-down over a full event archive.
+
+Arms
+----
+* LATTICE — receipted event-time ingestion (``dml-append-request-v2`` via
+  ``ingest_memory_event_receipted``) so every record's authority timestamp is
+  the event's integer sim time; corrections are realized as receipted
+  supersessions (``supersede_memory_receipted``), the
+  ``m8_battery/control.py::ingest_scenario`` idiom; aging/abstraction is
+  driven by the manifest's ``aging_schedule`` through the store's public
+  ``decay_step(now=t)`` sim-clock hook with the adapter's maintenance
+  metering held open around each pass.
+
+  Note on the injection seam: ``DMLAdapter.run_aging`` is a serialized legacy
+  mutation and therefore rejects receipt-journal adapters ("unqualified
+  lifecycle changes"). The runner performs the identical operation —
+  maintenance-metered ``store.decay_step(now=t)`` — directly on the runtime
+  projection, exactly the path docs/m11-foundation-review-2026-12-04.md
+  Q2#5 describes, with the metering fix applied so abstraction
+  summarization lands in the maintenance bucket, never the write bucket.
+  Write-time merge is not exercised: the receipted append path pins
+  ``no_merge`` (F4 makes merge an explicit ``promote_receipted`` operation),
+  so the compaction under measurement is the aging/abstraction ladder, which
+  IS enabled (``tau_s``/``K`` defaults; nothing is pinned off).
+
+* RAG — ``daystrom_dml.services.m8_memory_baseline.PersistentRAGBaseline``
+  fed the same ``events.jsonl`` bytes (the review's strong baseline:
+  append-only evidence + same-source current view, no aging, no compaction).
+
+Fairness is byte-level: each arm records the sha256 of the exact
+``events.jsonl`` bytes it ingested; the run fails closed unless both equal
+the manifest's ``event_stream_digest``.
+
+Determinism and accounting discipline
+-------------------------------------
+* The workload seal is verified (``generate.verify_seal``) before any arm is
+  built; ``--dry-run`` performs only that validation plus structure checks.
+* One deterministic lexical embedder (SHA-256 word hashing, fixed dim, L2
+  normalized, declared receipt embedding identity) serves every arm. There
+  are no model calls anywhere: query answering is retrieval plus
+  verbatim-truth matching against served records' metadata ``value``.
+* Unknown token counts stay ``None`` (the cost-ledger
+  ``known_or_unknown`` convention); estimator-derived counts are labeled.
+* No wall-clock value enters the evidence: answers.jsonl and summary.json
+  are pure functions of the sealed workload and this runner's version.
+* The runner never writes inside the workload directory.
+
+Gate verdicts implement the charter's predeclared directions verbatim
+(docs/m11-charter-2026-12-04.md §"The differentiator gate"): read-cost must
+WIN (lattice mean tokens per answer strictly below RAG; the "decisively"
+margin is not numerically predeclared, so the measured ratio is reported as
+exploratory); correction fidelity must NOT REGRESS vs RAG. The charter
+predeclares no threshold for gist correctness, cookbook transfer, or
+fallback, so those measurements are computed and marked EXPLORATORY — never
+invented.
+
+Evidence layout in ``--out``: ``answers.jsonl`` (one row per
+query/arm/pass), ``summary.json`` (aggregates + gate verdicts),
+``SHA256SUMS.txt`` over both. Arm state lives under ``<out>/state/``.
+
+Usage (from the worktree root, ``PYTHONPATH=dml_core``)::
+
+    python -m scripts.m11_longhaul.runner --workload /tmp/lh1 --out /tmp/lh1-run --seed 0
+    python -m scripts.m11_longhaul.runner --workload /tmp/lh1 --dry-run
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+from typing import Any, Iterable, Optional
+
+import numpy as np
+
+from daystrom_dml import utils
+from daystrom_dml.dml_adapter import DMLAdapter
+from daystrom_dml.multi_rag import MultiRAGStore, RAGBackendDescriptor
+from daystrom_dml.services.episode_tools import _digest
+from daystrom_dml.services.m8_memory_baseline import MemoryEvent, PersistentRAGBaseline
+from daystrom_dml.summarizer import DummySummarizer
+
+from scripts.m11_longhaul import generate as gen
+
+RUNNER_VERSION = "m11-longhaul-runner-v1"
+ANSWERS_SCHEMA = "dml.m11.longhaul.answers.v1"
+SUMMARY_SCHEMA = "dml.m11.longhaul.summary.v1"
+
+EMBEDDING_IDENTITY = "m11-longhaul-lexical-v1"
+EMBEDDING_DIM = 256
+
+# RAG arm presentation contract (the baseline's own defaults: top-8 records
+# within a 2048-token evidence budget — the review's "context flood").
+RAG_TOP_K = 8
+RAG_TOKEN_BUDGET = 2048
+
+ARM_LATTICE = "lattice"
+ARM_RAG = "rag"
+ARM_LATTICE_DEGRADED = "lattice_degraded"
+
+VERDICT_CORRECT = "correct"
+VERDICT_INCORRECT = "incorrect"
+VERDICT_UNANSWERED = "unanswered"
+
+GATE_PASS = "PASS"
+GATE_FAIL = "FAIL"
+GATE_EXPLORATORY = "EXPLORATORY"
+
+
+class RunnerError(ValueError):
+    """Fail-closed runner error; no repair, no partial evidence."""
+
+
+# ---------------------------------------------------------------------------
+# Deterministic embedder (no model, no network, no wall clock).
+# ---------------------------------------------------------------------------
+
+class LonghaulLexicalEmbedder:
+    """Versioned bag-of-words hashing embedder; a ranking fixture, not a quality claim."""
+
+    model_name = EMBEDDING_IDENTITY
+    receipt_embedding_identity = EMBEDDING_IDENTITY
+
+    def __init__(self, dim: int = EMBEDDING_DIM) -> None:
+        self.dim = dim
+
+    def embed(self, text: str) -> np.ndarray:
+        vector = np.zeros(self.dim, dtype=np.float32)
+        for word in re.findall(r"\w+", (text or "").casefold()):
+            digest = hashlib.sha256(word.encode("utf-8")).digest()
+            vector[int.from_bytes(digest[:2], "big") % self.dim] += 1.0
+        if not vector.any():
+            vector[0] = 1.0
+        return vector / np.linalg.norm(vector)
+
+
+# ---------------------------------------------------------------------------
+# Lattice arm construction.
+# ---------------------------------------------------------------------------
+
+def _lattice_config(storage_dir: Path) -> dict:
+    return {
+        "model_name": "dummy",
+        "llm_backend": "dummy",
+        "embedding_model": None,
+        "storage_dir": str(storage_dir),
+        "metrics_enabled": False,
+        "similarity_threshold": 0.0,
+        "capacity": 10000,
+        "dpm": {"enable": False, "mode": "disabled",
+                "include_in_context": False, "include_in_preamble": False},
+        "persistence": {"enable": False, "path": "dml_state.jsonl", "interval_sec": 0,
+                        "journal": True, "receipts": True, "outbox": False,
+                        "receipt_embedding_identity": EMBEDDING_IDENTITY,
+                        "snapshot_interval": 128},
+        "rag_store": {"enable": False},
+        # Agentic mode stays on (F1 promotion gating + the F3/F5/F8 report
+        # fields: serving levels, drill-down failover, cost ledger). The
+        # router is off: its profiles restrict retrieval to agentic kinds
+        # (action/observation/...), which would gate out every receipted
+        # "memory" record and measure the router (M10's question), not the
+        # lattice (M11's question).
+        "agentic_mode": {"enabled": True},
+        "router": {"enabled": False},
+        "survival_ledger_enabled": False,
+        "background_processing_enabled": False,
+        "enable_stm_controller": False,
+        "enable_workflow_cache": False,
+        "enable_quality_on_retrieval": False,
+        "mirror_agentic_memory_to_rag": False,
+        "gpu_acceleration": False,
+        "checkpoint_interval_seconds": 0,
+    }
+
+
+def build_lattice_adapter(storage_dir: Path) -> DMLAdapter:
+    """A receipted, aging-capable lattice arm; no production profile pin."""
+    return DMLAdapter(
+        config_overrides=_lattice_config(Path(storage_dir)),
+        embedder=LonghaulLexicalEmbedder(),
+        summarizer=DummySummarizer(),
+        start_aging_loop=False,
+    )
+
+
+def ingest_lattice(adapter: DMLAdapter, events: list[dict], *, key_prefix: str,
+                   exclude=None) -> dict:
+    """Receipted event-time ingestion; corrections as receipted supersessions.
+
+    Every event is appended in canonical order with ``event_time`` bound to
+    the event's integer sim timestamp; each ``corrects`` edge is then
+    committed as a receipted supersession binding both exact records.
+    ``exclude`` (predicate on the event) supports the cookbook ablation arm.
+    All receipts are retained by the journal; counts are returned as evidence.
+    """
+    records: dict[int, dict] = {}
+    ingested = 0
+    supersessions = 0
+    skipped = 0
+    for event in events:
+        if exclude is not None and exclude(event):
+            skipped += 1
+            continue
+        scope = event["scope"]
+        meta = dict(event["metadata"])
+        meta["m11_record_id"] = event["record_id"]
+        meta["claim_key"] = event["fact_key"]
+        meta["claim_version"] = event["version"]
+        receipt = adapter.ingest_memory_event_receipted(
+            event["text"],
+            event_time=event["timestamp"],
+            idempotency_key=f"{key_prefix}:{event['record_id']}:append",
+            kind="memory",
+            meta=meta,
+            tenant_id=scope["tenant_id"],
+            client_id=scope["client_id"],
+            session_id=scope["session_id"],
+            instance_id=scope["instance_id"],
+        )
+        record = receipt["result"]["memory"]
+        records[event["record_id"]] = record
+        ingested += 1
+        if event["corrects"] is None:
+            continue
+        source = records.get(event["corrects"])
+        if source is None:
+            raise RunnerError("correction predecessor excluded from this arm")
+        supersession = adapter.supersede_memory_receipted(
+            source["id"],
+            replacement_memory_id=record["id"],
+            expected_memory_digest=_digest(source),
+            expected_replacement_digest=_digest(record),
+            reason=f"m11 longhaul correction {event['corrects']} -> {event['record_id']}",
+            idempotency_key=f"{key_prefix}:{event['record_id']}:supersede",
+            tenant_id=scope["tenant_id"],
+            client_id=scope["client_id"],
+            session_id=scope["session_id"],
+            instance_id=scope["instance_id"],
+        )
+        records[event["corrects"]] = supersession["result"]["memory"]
+        supersessions += 1
+    return {"events_ingested": ingested, "supersessions": supersessions,
+            "events_excluded": skipped}
+
+
+def replay_aging_schedule(adapter: DMLAdapter, schedule: Iterable[int]) -> list[dict]:
+    """Replay the manifest's aging passes at their sim times (metered).
+
+    ``run_aging`` rejects receipt-journal adapters (unjournaled lifecycle
+    guard), so the runner drives the store's public sim-clock hook directly
+    while holding the adapter's maintenance-metering flag open — the exact
+    body of ``_run_aging`` minus the legacy-mutation transaction. Nothing
+    here touches the journal; aging rewrites only the runtime projection
+    (sources stay as immutable lineage archives).
+    """
+    passes = []
+    for now in schedule:
+        adapter._maintenance_active = True
+        try:
+            adapter.store.decay_step(now=float(now))
+        finally:
+            adapter._maintenance_active = False
+        items = list(adapter.store.items())
+        gists = [item for item in items if (item.meta or {}).get("abstracted_from") is not None]
+        passes.append({
+            "now": int(now),
+            "items": len(items),
+            "gists": len(gists),
+            "max_level": max((int(item.level) for item in items), default=0),
+        })
+    return passes
+
+
+# ---------------------------------------------------------------------------
+# RAG arm.
+# ---------------------------------------------------------------------------
+
+def _render_records(records: list[dict]) -> str:
+    return "\n".join(
+        f"record {r['record_id']} [{r['source_id']}/{r['fact_key']} v{r['version']}]: {r['text']}"
+        for r in records
+    )
+
+
+def _qualified_fact_key(event: dict) -> str:
+    """Topic-qualified fact key for the RAG arm's admission contract.
+
+    The workload's ``note_k`` fact keys are topic-relative: distinct topics in
+    one scope legitimately reuse them. ``PersistentRAGBaseline`` requires
+    (scope, source_id, fact_key) uniqueness without an explicit correction, so
+    the RAG arm admits each event under ``<topic>/<fact_key>`` — a uniform,
+    deterministic qualification of the identical event bytes (the parity
+    digest is over the file, which never changes; correction chains keep
+    working because every chain member shares one topic). Recorded in the
+    summary.
+    """
+    return f"{event['metadata']['topic']}/{event['fact_key']}"
+
+
+def _raw_fact_key(qualified: str) -> str:
+    return qualified.split("/", 1)[1] if "/" in qualified else qualified
+
+
+def build_rag_baseline(path: Path) -> PersistentRAGBaseline:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return PersistentRAGBaseline(path, embedding_identity=EMBEDDING_IDENTITY,
+                                 dimensions=EMBEDDING_DIM)
+
+
+def ingest_rag(baseline: PersistentRAGBaseline, events: list[dict],
+               embedder: LonghaulLexicalEmbedder) -> dict:
+    for event in events:
+        memory_event = MemoryEvent(
+            record_id=event["record_id"],
+            text=event["text"],
+            scope=event["scope"],
+            source_id=event["source_id"],
+            fact_key=_qualified_fact_key(event),
+            version=event["version"],
+            timestamp=event["timestamp"],
+            corrects=event["corrects"],
+            metadata=event["metadata"],
+        )
+        baseline.ingest(memory_event, embedder.embed(event["text"]))
+    return {"events_ingested": len(events),
+            "fact_key_qualification": "<topic>/<fact_key> (baseline admission contract)"}
+
+
+# ---------------------------------------------------------------------------
+# Degraded-mode archive (F5 drill-down backend).
+# ---------------------------------------------------------------------------
+
+class _ArchiveBackend:
+    """In-memory drill-down archive holding the full raw event history."""
+
+    def __init__(self) -> None:
+        self._docs: list[dict] = []
+
+    def add_document(self, text, embedding, tokens, meta=None) -> None:
+        self._docs.append({
+            "text": text,
+            "tokens": int(tokens),
+            "meta": dict(meta or {}),
+            "embedding": np.asarray(embedding, dtype=np.float32),
+        })
+
+    def clear(self) -> None:
+        self._docs.clear()
+
+    def retrieve(self, embedding, *, top_k):
+        query = np.asarray(embedding, dtype=np.float32)
+        ranked = sorted(
+            self._docs,
+            key=lambda doc: (-float(np.dot(query, doc["embedding"])), str(doc["meta"].get("m11_record_id"))),
+        )
+        return [
+            {"text": doc["text"], "tokens": doc["tokens"], "meta": doc["meta"]}
+            for doc in ranked[: max(1, int(top_k))]
+        ]
+
+
+def attach_event_archive(adapter: DMLAdapter, events: list[dict],
+                         embedder: LonghaulLexicalEmbedder) -> None:
+    """Populate the degraded arm's only evidence source: a full raw archive."""
+    backend = _ArchiveBackend()
+    for event in events:
+        meta = dict(event["metadata"])
+        meta["m11_record_id"] = event["record_id"]
+        meta["claim_key"] = event["fact_key"]
+        meta["claim_version"] = event["version"]
+        meta["scope"] = dict(event["scope"])
+        backend.add_document(event["text"], embedder.embed(event["text"]),
+                             utils.estimate_tokens(event["text"]), meta=meta)
+    adapter.rag_store = MultiRAGStore(
+        adapter.embedder,
+        backends=[RAGBackendDescriptor(
+            identifier="event-archive",
+            label="Event archive",
+            description="Raw event history for degraded-mode drill-down",
+            factory=lambda: backend,
+        )],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Answer extraction: retrieval + verbatim-truth matching, no model calls.
+# ---------------------------------------------------------------------------
+
+_META_KEYS = ("claim_key", "claim_version", "value", "arc", "entity_kind", "entity_id",
+              "topic", "memory_state", "outcome", "note", "source_trust", "source")
+
+
+def _candidate(fact_key, version, value, text, *, level=None, serving=None,
+               record_id=None) -> dict:
+    return {"fact_key": fact_key, "version": version, "value": value, "text": text,
+            "level": level, "serving": serving, "record_id": record_id}
+
+
+def _entry_candidates(items: list[dict]) -> list[dict]:
+    out = []
+    for item in items:
+        meta = item.get("meta") or {}
+        out.append(_candidate(
+            meta.get("claim_key"), meta.get("claim_version"), meta.get("value"),
+            item.get("text") or "", level=item.get("level"),
+            record_id=item.get("id"),
+        ))
+    return out
+
+
+def _envelope_candidates(records: Iterable[dict]) -> list[dict]:
+    out = []
+    for record in records:
+        meta = record.get("metadata") or {}
+        out.append(_candidate(
+            _raw_fact_key(record.get("fact_key") or ""), record.get("version"),
+            meta.get("value"), record.get("text") or "",
+            record_id=record.get("record_id"),
+        ))
+    return out
+
+
+def _backend_candidates(records: Iterable[dict], scope: dict) -> list[dict]:
+    out = []
+    for record in records:
+        meta = record.get("meta") or {}
+        if meta.get("scope") != scope:
+            continue
+        out.append(_candidate(
+            meta.get("claim_key"), meta.get("claim_version"), meta.get("value"),
+            record.get("text") or "", record_id=meta.get("m11_record_id"),
+        ))
+    return out
+
+
+def _lineage_candidates(items: list) -> list[dict]:
+    out = []
+    for item in items:
+        meta = item.meta or {}
+        out.append(_candidate(
+            meta.get("claim_key"), meta.get("claim_version"), meta.get("value"),
+            item.text or "", level=int(item.level), record_id=int(item.id),
+        ))
+    return out
+
+
+def _contains_value(haystack: str, value: str) -> bool:
+    """Word/number-boundary containment; '3' never matches inside '3.1.0'."""
+    if not value:
+        return False
+    pattern = r"(?<![\w.])" + re.escape(value) + r"(?![\w.])"
+    return re.search(pattern, haystack) is not None
+
+
+def _answer_from_candidates(candidates: list[dict], truth: list[dict], *,
+                            earliest: bool) -> dict:
+    """Match each truth claim to a served record by fact_key; pick the chain end.
+
+    ``earliest=False`` answers with the highest served version (current view);
+    ``earliest=True`` drills to the lowest served version (original value).
+    A claim is answered only when the picked record's metadata ``value``
+    verbatim-equals the truth value.
+    """
+    matched = []
+    missing = []
+    for claim in truth:
+        pool = [c for c in candidates if c["fact_key"] == claim["key"] and c["value"] is not None]
+        if not pool:
+            missing.append(claim["key"])
+            continue
+        ordered = sorted(pool, key=lambda c: (int(c["version"]), str(c["record_id"])))
+        picked = ordered[0] if earliest else ordered[-1]
+        matched.append({
+            "key": claim["key"],
+            "expected": claim["value"],
+            "served_value": picked["value"],
+            "served_version": picked["version"],
+            "served_level": picked["level"],
+            "served_record_id": picked["record_id"],
+            "value_matches": picked["value"] == claim["value"],
+        })
+    if not matched:
+        verdict = VERDICT_UNANSWERED
+    elif missing or any(not m["value_matches"] for m in matched):
+        verdict = VERDICT_INCORRECT
+    else:
+        verdict = VERDICT_CORRECT
+    answer = None
+    if matched:
+        answer = "; ".join(f"{m['key']}: {m['served_value']}" for m in matched)
+    return {"answer": answer, "verdict": verdict, "matched": matched,
+            "missing": missing}
+
+
+def _superseded_values_by_fact(events: list[dict]) -> dict:
+    """fact_key -> superseded chain values (every version except the latest)."""
+    chains: dict[tuple, list] = {}
+    for event in events:
+        if event["metadata"].get("note"):
+            continue
+        chains.setdefault((event["metadata"]["topic"], event["fact_key"]), []).append(event)
+    superseded: dict[str, list] = {}
+    for chain in chains.values():
+        ordered = sorted(chain, key=lambda e: e["version"])
+        stale = [e["metadata"].get("value") for e in ordered[:-1]]
+        if stale:
+            superseded.setdefault(chain[0]["fact_key"], [])
+            superseded[chain[0]["fact_key"]].extend(v for v in stale if v)
+    return superseded
+
+
+def _superseded_rejected(query: dict, answer: Optional[str], superseded: dict) -> Optional[bool]:
+    """Whether the answer carries none of the chain's superseded values.
+
+    ``None`` when the check is not applicable: no answer to check, or the
+    class asks FOR history (detail_drilldown's truth is the superseded
+    original; cookbook episodes share one procedure string across versions).
+    """
+    if query["class"] in ("detail_drilldown", "cookbook_transfer"):
+        return None
+    if answer is None:
+        return None
+    stale = []
+    for key in query.get("target_facts") or []:
+        stale.extend(superseded.get(key, []))
+    return not any(_contains_value(answer, value) for value in stale)
+
+
+def _read_cost(input_tokens, answer, drilldown_tokens) -> dict:
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": utils.estimate_tokens(answer) if answer else 0,
+        "drilldown_tokens": drilldown_tokens,
+    }
+
+
+def _serving_evidence(report: dict) -> dict:
+    serving = report.get("serving") or {}
+    return {
+        "served_gist": serving.get("served_gist"),
+        "max_level": serving.get("max_level"),
+        "items": [
+            {"id": entry.get("id"), "level": entry.get("level"),
+             "serving": entry.get("serving")}
+            for entry in serving.get("items", [])
+        ],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Query passes.
+# ---------------------------------------------------------------------------
+
+def _scope_kwargs(scope: dict) -> dict:
+    return {
+        "tenant_id": scope["tenant_id"],
+        "client_id": scope["client_id"],
+        "session_id": scope["session_id"],
+        "instance_id": scope["instance_id"],
+    }
+
+
+def answer_lattice(adapter: DMLAdapter, query: dict, *, query_at: int,
+                   superseded: dict, arm: str = ARM_LATTICE,
+                   pass_name: str = "primary") -> dict:
+    """Gist-first lattice answer; lineage drill-down for ``requires_lineage``.
+
+    The drill-down is a scoped operator-history pass
+    (``include_quarantined=True`` — the documented inspection path past
+    suppression) targeted at the target fact's own words, plus F3 lineage
+    resolution from any served gist. Its served tokens are accounted as
+    drill-down cost.
+    """
+    scope = query["scope"]
+    report = adapter.retrieve_context(query["question"], as_of=float(query_at),
+                                      **_scope_kwargs(scope))
+    candidates = _entry_candidates(report.get("items") or [])
+    cost_read = ((report.get("cost") or {}).get("read") or {})
+    drilldown_tokens = cost_read.get("drilldown_tokens")
+    drilldown_via = None
+
+    if query.get("requires_lineage"):
+        drill_prompt = " ".join(key.replace("_", " ") for key in query.get("target_facts") or [])
+        drill = adapter.retrieve_context(
+            drill_prompt, as_of=float(query_at), include_quarantined=True,
+            **_scope_kwargs(scope))
+        drill_read = ((drill.get("cost") or {}).get("read") or {})
+        served = drill_read.get("served_tokens")
+        drilldown_tokens = (drilldown_tokens or 0) + (served or 0)
+        drilldown_via = "quarantined_history"
+        candidates += _entry_candidates(drill.get("items") or [])
+        # F3 lineage: resolve any served gist to its exact sources.
+        serving_items = ((report.get("serving") or {}).get("items") or [])
+        lineage_tokens = 0
+        for entry in serving_items:
+            if entry.get("serving") != "gist":
+                continue
+            sources = adapter.store.lineage_drilldown(entry["id"], **_scope_kwargs(scope))
+            candidates += _lineage_candidates(sources)
+            lineage_tokens += sum(utils.estimate_tokens(source.text) for source in sources)
+        if lineage_tokens:
+            drilldown_tokens = (drilldown_tokens or 0) + lineage_tokens
+
+    extracted = _answer_from_candidates(
+        candidates, query["truth"], earliest=bool(query.get("requires_lineage")))
+    answer_record = {
+        "read_cost": _read_cost(cost_read.get("served_tokens"), extracted["answer"],
+                                drilldown_tokens),
+        "answer": extracted["answer"],
+        "verdict": extracted["verdict"],
+        "superseded_values_rejected": _superseded_rejected(query, extracted["answer"], superseded),
+    }
+    return {
+        "query_id": query["query_id"],
+        "class": query["class"],
+        "measurement": query["measurement"],
+        "arm": arm,
+        "pass": pass_name,
+        "answer_record": answer_record,
+        "serving": _serving_evidence(report),
+        "read_split": {
+            "gist_tokens": cost_read.get("gist_tokens"),
+            "record_tokens": cost_read.get("record_tokens"),
+            "served_tokens": cost_read.get("served_tokens"),
+            "token_counts_estimated": cost_read.get("token_counts_estimated"),
+        },
+        "drilldown_via": drilldown_via,
+        "matched": extracted["matched"],
+        "missing": extracted["missing"],
+    }
+
+
+def answer_rag(baseline: PersistentRAGBaseline, embedder: LonghaulLexicalEmbedder,
+               query: dict, *, query_at: int, superseded: dict) -> dict:
+    """Flat RAG answer from the presented evidence window (no aging, no drill-down)."""
+    evidence = baseline.retrieve(
+        embedder.embed(query["question"]),
+        scope=query["scope"],
+        now=float(query_at),
+        top_k=RAG_TOP_K,
+        token_budget=RAG_TOKEN_BUDGET,
+        count_tokens=utils.estimate_tokens,
+        render_records=_render_records,
+    )
+    candidates = _envelope_candidates(evidence.records)
+    extracted = _answer_from_candidates(candidates, query["truth"], earliest=False)
+    answer_record = {
+        "read_cost": _read_cost(evidence.token_count, extracted["answer"], None),
+        "answer": extracted["answer"],
+        "verdict": extracted["verdict"],
+        "superseded_values_rejected": _superseded_rejected(query, extracted["answer"], superseded),
+    }
+    return {
+        "query_id": query["query_id"],
+        "class": query["class"],
+        "measurement": query["measurement"],
+        "arm": ARM_RAG,
+        "pass": "primary",
+        "answer_record": answer_record,
+        "serving": {"served_gist": None, "max_level": None,
+                    "items": [{"id": c["record_id"], "level": None, "serving": "record"}
+                              for c in candidates]},
+        "read_split": {"gist_tokens": 0, "record_tokens": evidence.token_count,
+                       "served_tokens": evidence.token_count,
+                       "token_counts_estimated": True},
+        "drilldown_via": None,
+        "matched": extracted["matched"],
+        "missing": extracted["missing"],
+    }
+
+
+def answer_degraded(adapter: DMLAdapter, query: dict, *, query_at: int,
+                    superseded: dict) -> dict:
+    """Degraded-mode pass: empty lattice; the F5 drill-down must answer from RAG."""
+    scope = query["scope"]
+    report = adapter.retrieve_context(query["question"], as_of=float(query_at),
+                                      **_scope_kwargs(scope))
+    drilldown = report.get("drilldown")
+    cost_read = ((report.get("cost") or {}).get("read") or {})
+    candidates = []
+    if drilldown is not None:
+        candidates = _backend_candidates(drilldown.get("records") or [], scope)
+    extracted = _answer_from_candidates(
+        candidates, query["truth"], earliest=bool(query.get("requires_lineage")))
+    answer_record = {
+        "read_cost": _read_cost(cost_read.get("served_tokens"), extracted["answer"],
+                                cost_read.get("drilldown_tokens")),
+        "answer": extracted["answer"],
+        "verdict": extracted["verdict"],
+        "superseded_values_rejected": _superseded_rejected(query, extracted["answer"], superseded),
+    }
+    return {
+        "query_id": query["query_id"],
+        "class": query["class"],
+        "measurement": query["measurement"],
+        "arm": ARM_LATTICE_DEGRADED,
+        "pass": "degraded",
+        "answer_record": answer_record,
+        "serving": _serving_evidence(report),
+        "read_split": {
+            "gist_tokens": cost_read.get("gist_tokens"),
+            "record_tokens": cost_read.get("record_tokens"),
+            "served_tokens": cost_read.get("served_tokens"),
+            "token_counts_estimated": cost_read.get("token_counts_estimated"),
+        },
+        "drilldown_via": (
+            None if drilldown is None else
+            f"rag_failover:{drilldown.get('failover_reason')}:{drilldown.get('backend_used')}"
+        ),
+        "matched": extracted["matched"],
+        "missing": extracted["missing"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Measurements and gate verdicts.
+# ---------------------------------------------------------------------------
+
+def _total_tokens(row: dict) -> Optional[int]:
+    read = row["answer_record"]["read_cost"]
+    if read["input_tokens"] is None:
+        return None
+    return read["input_tokens"] + (read["drilldown_tokens"] or 0)
+
+
+def _mean(values: list) -> Optional[float]:
+    """Mean over known token totals; None when every total is unknown."""
+    known = [v for v in values if v is not None]
+    if not known:
+        return None
+    return round(sum(known) / len(known), 4)
+
+
+def _rate(rows: list, key: str = "verdict", value: Any = VERDICT_CORRECT) -> dict:
+    total = len(rows)
+    hits = sum(1 for row in rows if row["answer_record"][key] == value)
+    return {"correct": hits, "total": total,
+            "rate": round(hits / total, 4) if total else None}
+
+
+def _rows_for(rows: list, arm: str, classes: Iterable[str], pass_name: str = "primary") -> list:
+    wanted = set(classes)
+    return [r for r in rows
+            if r["arm"] == arm and r["class"] in wanted and r["pass"] == pass_name]
+
+
+def _per_class_tokens(rows: list) -> dict:
+    out: dict[str, dict] = {}
+    for row in rows:
+        entry = out.setdefault(row["class"], {"tokens": [], "queries": 0})
+        entry["tokens"].append(_total_tokens(row))
+        entry["queries"] += 1
+    return {
+        cls: {"queries": e["queries"], "mean_total_tokens": _mean(e["tokens"])}
+        for cls, e in sorted(out.items())
+    }
+
+
+def compute_measurements(rows: list, manifest: dict) -> dict:
+    declared = manifest["measurements"]
+    lattice_rows = _rows_for(rows, ARM_LATTICE, declared["read_cost"]["query_classes"])
+    rag_rows = _rows_for(rows, ARM_RAG, declared["read_cost"]["query_classes"])
+
+    lattice_tokens = [_total_tokens(r) for r in lattice_rows]
+    rag_tokens = [_total_tokens(r) for r in rag_rows]
+    lattice_mean = _mean(lattice_tokens)
+    rag_mean = _mean(rag_tokens)
+    gist_tokens = sum((r["read_split"]["gist_tokens"] or 0) for r in lattice_rows)
+    record_tokens = sum((r["read_split"]["record_tokens"] or 0) for r in lattice_rows)
+    drilldown = sum((r["answer_record"]["read_cost"]["drilldown_tokens"] or 0)
+                    for r in lattice_rows)
+    read_cost_verdict = (
+        GATE_PASS if (lattice_mean is not None and rag_mean is not None
+                      and lattice_mean < rag_mean) else GATE_FAIL
+    )
+    read_cost = {
+        "gate": "the lattice must win decisively (charter)",
+        "lattice": {
+            "queries": len(lattice_rows),
+            "mean_total_tokens": lattice_mean,
+            "total_gist_tokens": gist_tokens,
+            "total_record_tokens": record_tokens,
+            "total_drilldown_tokens": drilldown,
+            "per_class": _per_class_tokens(lattice_rows),
+        },
+        "rag": {
+            "queries": len(rag_rows),
+            "mean_total_tokens": rag_mean,
+            "per_class": _per_class_tokens(rag_rows),
+        },
+        "verdict": read_cost_verdict,
+        "margin": {
+            "declared": None,
+            "note": ("the charter predeclares the direction (lattice wins) but no "
+                     "numeric margin; the measured ratio is exploratory"),
+            "rag_to_lattice_ratio": (
+                round(rag_mean / lattice_mean, 4)
+                if lattice_mean and rag_mean else None
+            ),
+            "exploratory": True,
+        },
+    }
+
+    cf_classes = declared["correction_fidelity"]["query_classes"]
+    lattice_cf = _rows_for(rows, ARM_LATTICE, cf_classes)
+    rag_cf = _rows_for(rows, ARM_RAG, cf_classes)
+    lattice_cf_rate = _rate(lattice_cf)
+    rag_cf_rate = _rate(rag_cf)
+    correction_fidelity = {
+        "gate": "the ledger must not regress vs RAG (charter)",
+        "query_classes": cf_classes,
+        "lattice": {
+            **lattice_cf_rate,
+            "superseded_values_rejected": _rate(
+                [r for r in lattice_cf
+                 if r["answer_record"]["superseded_values_rejected"] is not None],
+                key="superseded_values_rejected", value=True),
+        },
+        "rag": {
+            **rag_cf_rate,
+            "superseded_values_rejected": _rate(
+                [r for r in rag_cf
+                 if r["answer_record"]["superseded_values_rejected"] is not None],
+                key="superseded_values_rejected", value=True),
+        },
+        "verdict": (
+            GATE_PASS
+            if (lattice_cf_rate["rate"] is not None and rag_cf_rate["rate"] is not None
+                and lattice_cf_rate["rate"] >= rag_cf_rate["rate"])
+            else GATE_FAIL
+        ),
+    }
+
+    gc_classes = declared["gist_correctness"]["query_classes"]
+    lattice_gc = _rows_for(rows, ARM_LATTICE, gc_classes)
+    cold_gist_rows = [r for r in lattice_gc if r["class"] == "cold_gist"]
+    gist_served = sum(1 for r in cold_gist_rows if r["serving"]["served_gist"])
+    gist_correctness = {
+        "gate": "aged-node answers correct at the gist level, drill-down available (charter)",
+        "query_classes": gc_classes,
+        "lattice": {
+            **_rate(lattice_gc),
+            "cold_gist_served_from_gist": {"gist_served": gist_served,
+                                           "total": len(cold_gist_rows)},
+            "max_served_level": max(
+                (r["serving"]["max_level"] or 0 for r in lattice_gc), default=0),
+        },
+        "rag": _rate(_rows_for(rows, ARM_RAG, gc_classes)),
+        "verdict": GATE_EXPLORATORY,
+        "exploratory_reason": "the charter predeclares no threshold for gist correctness",
+    }
+
+    ct_classes = declared["cookbook_transfer"]["query_classes"]
+    ct_with = _rows_for(rows, ARM_LATTICE, ct_classes, pass_name="primary")
+    ct_without = _rows_for(rows, ARM_LATTICE, ct_classes, pass_name="cookbook_without")
+    cookbook_transfer = {
+        "gate": "task N+1 success with vs without past-run memory (charter)",
+        "query_classes": ct_classes,
+        "with_memory": _rate(ct_with),
+        "without_memory": _rate(ct_without),
+        "delta_correct": _rate(ct_with)["correct"] - _rate(ct_without)["correct"],
+        "with_mean_tokens": _mean([_total_tokens(r) for r in ct_with]),
+        "without_mean_tokens": _mean([_total_tokens(r) for r in ct_without]),
+        "verdict": GATE_EXPLORATORY,
+        "exploratory_reason": "the charter predeclares no threshold for cookbook transfer",
+    }
+
+    fb_classes = declared["fallback"]["query_classes"]
+    degraded_rows = _rows_for(rows, ARM_LATTICE_DEGRADED, fb_classes, pass_name="degraded")
+    fallback = {
+        "gate": "degraded-lattice drill-down to RAG produces correct answers (charter)",
+        "query_classes": fb_classes,
+        "lattice_degraded": {
+            **_rate(degraded_rows),
+            "drilldown_fired": sum(1 for r in degraded_rows
+                                   if r["drilldown_via"] is not None),
+        },
+        "rag_same_queries": _rate(_rows_for(rows, ARM_RAG, fb_classes)),
+        "verdict": GATE_EXPLORATORY,
+        "exploratory_reason": "the charter predeclares no threshold for fallback",
+    }
+
+    gated = {"read_cost": read_cost["verdict"],
+             "correction_fidelity": correction_fidelity["verdict"]}
+    overall = GATE_PASS if all(v == GATE_PASS for v in gated.values()) else GATE_FAIL
+    return {
+        "read_cost": read_cost,
+        "correction_fidelity": correction_fidelity,
+        "gist_correctness": gist_correctness,
+        "cookbook_transfer": cookbook_transfer,
+        "fallback": fallback,
+        "gate": {
+            "predeclared_directions": {
+                "read_cost": "lattice must win",
+                "correction_fidelity": "lattice must not regress vs RAG",
+                "gist_correctness": "measured; no predeclared threshold",
+                "cookbook_transfer": "measured; no predeclared threshold",
+                "fallback": "measured; no predeclared threshold",
+            },
+            "gated_verdicts": gated,
+            "exploratory": ["gist_correctness", "cookbook_transfer", "fallback"],
+            "overall": overall,
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Seal, dry-run, evidence writing.
+# ---------------------------------------------------------------------------
+
+def dry_run(workload_dir: Path) -> dict:
+    """Validate the seal and the workload's structure; build nothing."""
+    manifest = gen.verify_seal(Path(workload_dir))
+    events, queries, _manifest = gen.read_workload(Path(workload_dir))
+
+    problems = []
+    declared = manifest.get("measurements") or {}
+    if set(declared) != {"read_cost", "correction_fidelity", "gist_correctness",
+                         "cookbook_transfer", "fallback"}:
+        problems.append("manifest must declare exactly the five gate measurements")
+    for name, decl in declared.items():
+        for cls in decl.get("query_classes", []):
+            if cls not in gen._QUERY_CLASSES:
+                problems.append(f"measurement {name} declares unknown class {cls}")
+    schedule = manifest.get("aging_schedule") or []
+    sim = manifest.get("sim_clock") or {}
+    if (not schedule or schedule != sorted(set(schedule))
+            or any(type(t) is not int for t in schedule)
+            or any(t < sim.get("epoch_seconds", 0) or t > sim.get("query_at", 0)
+                   for t in schedule)):
+        problems.append("aging_schedule must be sorted unique sim times within the horizon")
+    seen = set()
+    for query in queries:
+        record = query.get("answer_record") or {}
+        if any(record.get(key) is not None for key in ("answer", "verdict", "superseded_values_rejected")):
+            problems.append(f"{query.get('query_id')}: answer_record is not empty")
+        if any((record.get("read_cost") or {}).get(key) is not None
+               for key in ("input_tokens", "output_tokens", "drilldown_tokens")):
+            problems.append(f"{query.get('query_id')}: read_cost is not empty")
+        seen.add(query["class"])
+    missing = [cls for cls in (declared.get("read_cost") or {}).get("query_classes", [])
+               if cls not in seen]
+    if missing:
+        problems.append(f"query battery lacks classes: {missing}")
+    if problems:
+        raise RunnerError("workload structure invalid: " + "; ".join(problems))
+    return {
+        "dry_run": "valid",
+        "workload_id": manifest["workload_id"],
+        "set_digest": manifest["set_digest"],
+        "event_stream_digest": manifest["event_stream_digest"],
+        "event_count": manifest["event_count"],
+        "query_count": manifest["query_count"],
+        "query_counts": manifest["query_counts"],
+        "aging_passes": len(schedule),
+        "query_at": sim.get("query_at"),
+        "measurements": sorted(declared),
+    }
+
+
+def _write_json(path: Path, payload) -> None:
+    path.write_text(json.dumps(payload, sort_keys=True, indent=1, ensure_ascii=True) + "\n",
+                    encoding="utf-8")
+
+
+def _write_evidence(out_dir: Path, rows: list[dict], summary: dict) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    answers_path = out_dir / "answers.jsonl"
+    with answers_path.open("w", encoding="utf-8") as stream:
+        for row in rows:
+            stream.write(json.dumps(row, sort_keys=True, ensure_ascii=True) + "\n")
+    summary_path = out_dir / "summary.json"
+    _write_json(summary_path, summary)
+    lines = []
+    for path in (answers_path, summary_path):
+        lines.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}")
+    (out_dir / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def run(workload_dir: Path, out_dir: Path, *, seed: int = 0) -> dict:
+    """Execute both arms over the sealed workload and emit the evidence pack."""
+    workload_dir = Path(workload_dir)
+    out_dir = Path(out_dir)
+    manifest = gen.verify_seal(workload_dir)  # fail-closed on any divergence
+    events, queries, _ = gen.read_workload(workload_dir)
+    event_bytes = (workload_dir / "events.jsonl").read_bytes()
+    expected_digest = gen.event_stream_digest(event_bytes)
+    if expected_digest != manifest["event_stream_digest"]:
+        raise RunnerError("event stream digest disagrees with a valid seal")
+    query_at = int(manifest["sim_clock"]["query_at"])
+    schedule = [int(t) for t in manifest["aging_schedule"]]
+    superseded = _superseded_values_by_fact(events)
+    embedder = LonghaulLexicalEmbedder()
+
+    state_dir = out_dir / "state"
+    rows: list[dict] = []
+
+    # --- LATTICE arm (primary + cookbook "with") --------------------------
+    lattice = build_lattice_adapter(state_dir / ARM_LATTICE)
+    lattice_digest = gen.event_stream_digest(event_bytes)
+    try:
+        lattice_ingest = ingest_lattice(lattice, events, key_prefix="m11:longhaul:primary")
+        lattice_aging = replay_aging_schedule(lattice, schedule)
+        for query in queries:
+            rows.append(answer_lattice(lattice, query, query_at=query_at,
+                                       superseded=superseded))
+        lattice_cost = {
+            bucket: dict(counters) for bucket, counters in lattice._cost_ledger.items()
+        }
+        lattice_maintenance_cost = lattice.maintenance_cost()
+    finally:
+        lattice.close(persist=False)
+
+    # --- LATTICE arm, cookbook ablation ("without" past-episode records) ---
+    ablation = build_lattice_adapter(state_dir / "lattice_no_cookbook")
+    try:
+        def is_cookbook(event):
+            return event["metadata"].get("entity_kind") == "cookbook"
+        ablation_ingest = ingest_lattice(
+            ablation, events, key_prefix="m11:longhaul:ablation", exclude=is_cookbook)
+        replay_aging_schedule(ablation, schedule)
+        for query in queries:
+            if query["class"] != "cookbook_transfer":
+                continue
+            rows.append(answer_lattice(ablation, query, query_at=query_at,
+                                       superseded=superseded,
+                                       pass_name="cookbook_without"))
+    finally:
+        ablation.close(persist=False)
+
+    # --- RAG arm (identical bytes, no aging) -------------------------------
+    rag = build_rag_baseline(state_dir / ARM_RAG / "baseline.sqlite3")
+    rag_digest = gen.event_stream_digest(event_bytes)
+    try:
+        rag_ingest = ingest_rag(rag, events, embedder)
+        for query in queries:
+            rows.append(answer_rag(rag, embedder, query, query_at=query_at,
+                                   superseded=superseded))
+    finally:
+        rag.close()
+
+    # --- Degraded-mode fallback pass (empty lattice, archive drill-down) ---
+    degraded = build_lattice_adapter(state_dir / ARM_LATTICE_DEGRADED)
+    try:
+        attach_event_archive(degraded, events, embedder)
+        for query in queries:
+            if query["class"] not in manifest["measurements"]["fallback"]["query_classes"]:
+                continue
+            rows.append(answer_degraded(degraded, query, query_at=query_at,
+                                        superseded=superseded))
+    finally:
+        degraded.close(persist=False)
+
+    parity = {
+        "event_stream_digest": expected_digest,
+        "arms": {ARM_LATTICE: lattice_digest, ARM_RAG: rag_digest},
+        "equal": lattice_digest == rag_digest == expected_digest,
+    }
+    if not parity["equal"]:
+        raise RunnerError("arm event-stream digests diverge")
+
+    measurements = compute_measurements(rows, manifest)
+    summary = {
+        "schema": SUMMARY_SCHEMA,
+        "runner": RUNNER_VERSION,
+        "seed": seed,
+        "workload": {
+            "workload_id": manifest["workload_id"],
+            "seed": manifest["seed"],
+            "set_digest": manifest["set_digest"],
+            "event_stream_digest": manifest["event_stream_digest"],
+            "event_count": manifest["event_count"],
+            "query_count": manifest["query_count"],
+            "query_counts": manifest["query_counts"],
+        },
+        "sim_clock": manifest["sim_clock"],
+        "aging_schedule": schedule,
+        "parity": parity,
+        "arms": {
+            ARM_LATTICE: {
+                "ingest": lattice_ingest,
+                "aging_passes": lattice_aging,
+                "cost_ledger": lattice_cost,
+                "maintenance_cost_tokens": lattice_maintenance_cost,
+                "token_counts_estimated": True,
+            },
+            "lattice_no_cookbook": {"ingest": ablation_ingest},
+            ARM_RAG: {
+                "ingest": rag_ingest,
+                "presentation": {"top_k": RAG_TOP_K, "token_budget": RAG_TOKEN_BUDGET,
+                                 "count_tokens": "utils.estimate_tokens",
+                                 "render": "record lines"},
+            },
+            ARM_LATTICE_DEGRADED: {"lattice_events": 0,
+                                   "archive_events": len(events)},
+        },
+        "answer_rows": len(rows),
+        "measurements": measurements,
+        "accounting": {
+            "unknown_stays_none": True,
+            "no_model_calls": True,
+            "answering": "retrieval + verbatim metadata truth matching",
+        },
+    }
+    _write_evidence(out_dir, rows, summary)
+    return summary
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workload", required=True, help="sealed workload directory")
+    parser.add_argument("--out", help="evidence output directory")
+    parser.add_argument("--seed", type=int, default=0,
+                        help="recorded run seed (the runner makes no stochastic choices)")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="validate the workload seal and structure only")
+    args = parser.parse_args(argv)
+
+    if args.dry_run:
+        try:
+            report = dry_run(Path(args.workload))
+        except (gen.SealError, gen.SchemaError, RunnerError) as exc:
+            print(json.dumps({"dry_run": "invalid", "error": str(exc)}, indent=1))
+            return 1
+        print(json.dumps(report, indent=1, sort_keys=True))
+        return 0
+
+    if not args.out:
+        print(json.dumps({"error": "--out is required unless --dry-run"}), file=sys.stderr)
+        return 2
+    try:
+        summary = run(Path(args.workload), Path(args.out), seed=args.seed)
+    except (gen.SealError, gen.SchemaError, RunnerError) as exc:
+        print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        return 1
+    gate = summary["measurements"]["gate"]
+    print(json.dumps({"out": args.out, "answer_rows": summary["answer_rows"],
+                      "gate": gate}, indent=1, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

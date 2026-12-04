@@ -404,7 +404,7 @@ def _build_cookbook(scope, rng):
             outcome = outcome_sequence[i]
             text = _episode_text(number, family, steps, outcome)
             extra = {"episode": number, "outcome": outcome}
-            t._add(text, fk, number, times[i], 0 if i == 0 else i - 1, "; ".join(steps), extra=extra)
+            t._add(text, fk, number, times[i], None if i == 0 else i - 1, "; ".join(steps), extra=extra)
         topics.append(t)
     return topics
 
@@ -536,8 +536,13 @@ def generate_history(seed: int = SEED):
         id_by_key[(w["metadata"]["topic"], w["fact_key"], w["version"])] = record_id
 
     for w in writes:
-        if w["corrects"] is not None and w["corrects"] > 0:
-            pred_key = (w["metadata"]["topic"], w["fact_key"], w["corrects"])
+        if w["corrects"] is not None:
+            # Chain-local predecessor index (0-based); the id map is keyed by
+            # 1-based version. Index 0 is a real predecessor (the chain head),
+            # not "no predecessor" — the truthiness guard that was here
+            # silently dropped every v2->v1 edge and shifted every later edge
+            # one version back.
+            pred_key = (w["metadata"]["topic"], w["fact_key"], w["corrects"] + 1)
             w["corrects"] = id_by_key[pred_key]
         else:
             w["corrects"] = None
