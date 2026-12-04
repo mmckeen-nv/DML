@@ -91,7 +91,7 @@ def test_store_mode_runs_end_to_end_against_temp_dir_store(tmp_path):
     try:
         report = adapter.retrieve_context(
             prompt="payments API deployment outcome",
-            kinds=["action", "observation"],
+            kinds=["action", "observation", "note"],
         )
         context = (report.get("raw_context") or "").lower()
         assert "payments" in context
@@ -132,7 +132,7 @@ def test_store_mode_accepts_caller_owned_adapter(tmp_path):
         evaluator.close()  # must not close a caller-owned adapter
         report = adapter.retrieve_context(
             prompt="alpha-beta-gamma marker",
-            kinds=["observation", "action"],
+            kinds=["note", "observation", "action"],
         )
         assert "alpha-beta-gamma" in (report.get("raw_context") or "")
     finally:

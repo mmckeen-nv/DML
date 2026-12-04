@@ -180,10 +180,14 @@ class AgenticEvaluator:
                 "timestamp": time.time(),
             }
 
-        # Seed the task's initial context as a real agentic memory.
+        # Seed the task's initial context as a real agentic memory. The seed
+        # is reference material, so it is a note: notes route directly to
+        # verified in the promotion pipeline, keeping the seed retrievable
+        # under the M11 F1 default gate (scratch action/observation records
+        # are gated until explicitly verified).
         adapter.ingest_agentic(
             text=task.initial_context,
-            kind=MemoryKind.OBSERVATION.value,
+            kind=MemoryKind.NOTE.value,
             meta={"phase": MemoryPhase.PLAN.value, "provenance": provenance("seed")},
         )
 

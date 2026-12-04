@@ -175,6 +175,18 @@ def tokens_per_correct_success(episodes):
     return total / successes if successes else None
 
 
+def known_or_unknown(known_total, unknown_calls):
+    """Consumer-reported token convention: unknown usage stays ``None``.
+
+    A total is exact only when every call reported usage. Any call with
+    unknown usage makes the aggregate unknown — it is never zero-filled or
+    otherwise fabricated (M11 F8).
+    """
+    _integer(known_total)
+    _integer(unknown_calls)
+    return None if unknown_calls else known_total
+
+
 def _canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
