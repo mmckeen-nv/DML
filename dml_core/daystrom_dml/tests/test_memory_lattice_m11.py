@@ -234,6 +234,28 @@ def test_retrieval_level_is_load_bearing_in_ranking() -> None:
     assert raw.id != gist.id
 
 
+def test_level_weight_cannot_outrank_strong_current_record() -> None:
+    # F3 (bounded): a stale high-level gist with weak similarity must NOT
+    # outrank a current level-0 record with strong similarity. level_weight
+    # stays load-bearing at similarity 1.0 (see the tie-breaking test above)
+    # but its influence is capped by similarity, so level-first can never
+    # become level-first regardless of semantic match.
+    store = make_store()
+    query = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    raw_emb = np.array([0.9, np.sqrt(1 - 0.9**2), 0.0, 0.0], dtype=np.float32)
+    gist_emb = np.array([0.5, np.sqrt(1 - 0.5**2), 0.0, 0.0], dtype=np.float32)
+    raw, _ = store.ingest("current raw record", raw_emb, meta=scoped_meta(0))
+    gist, _ = store.ingest("stale gist record", gist_emb, level=4, meta=scoped_meta(1))
+    gist.fidelity = 0.1  # decayed/stale
+
+    # The level bonus (0.25 * 4, uncapped = 1.0) would previously swamp the
+    # raw record's 0.9 similarity; the similarity-scaled cap keeps the strong
+    # current record on top.
+    assert store.retrieve(query, top_k=1)[0].id == raw.id
+    # And the ordering guarantee holds for the full ranking too.
+    assert store.retrieve(query, top_k=None)[0].id == raw.id
+
+
 # ---------------------------------------------------------------------------
 # F4 — receipted merge semantics
 # ---------------------------------------------------------------------------

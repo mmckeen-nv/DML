@@ -18,17 +18,24 @@ from ..contracts.agent_episode import (
 
 
 def build_terminal(events, verifier, *, status, latency_ms, retrieval_ms,
-                   answer=None, usage_unknown=False):
+                   answer=None, usage_unknown=False, maintenance_tokens=0):
     """Derive usage from raw acknowledged calls, retaining uncertain dispatches.
 
 ``usage_unknown`` is set by the parent supervisor when a lost dispatch boundary
 could conceal work. An unacknowledged model request independently makes both
-input and output usage unknown. No maintenance model is used by this harness.
+input and output usage unknown. ``maintenance_tokens`` is the metered
+maintenance summarizer cost threaded from the adapter cost ledger (F8): a
+non-negative integer when every maintenance call's usage is known, or ``None``
+when any was unmeasured — it is never fabricated as zero.
     """
     validate_episode_events(events, require_terminal=False)
     validate_verifier(verifier)
     if type(usage_unknown) is not bool:
         raise AgentEpisodeError("usage_unknown must be a boolean")
+    if maintenance_tokens is not None and (
+        type(maintenance_tokens) is not int or maintenance_tokens < 0
+    ):
+        raise AgentEpisodeError("maintenance_tokens must be a non-negative integer or None")
     first = events[0]
     known = {"input": 0, "output": 0}
     unknown = {"input": 0, "output": 0}
@@ -88,7 +95,7 @@ input and output usage unknown. No maintenance model is used by this harness.
         "answer": answer, "verifier": verifier, "evidence_digest": evidence_digest(events),
         "input_tokens": None if unknown["input"] else known["input"],
         "output_tokens": None if unknown["output"] else known["output"],
-        "maintenance_tokens": 0,
+        "maintenance_tokens": maintenance_tokens,
         "known_input_tokens": known["input"], "known_output_tokens": known["output"],
         "unknown_input_calls": unknown["input"], "unknown_output_calls": unknown["output"],
         "usage_unknown": usage_unknown, "effects_unknown": effects_unknown,
@@ -168,8 +175,9 @@ are rejected so test injection is never pooled with concrete local generation.
         raise AgentEpisodeError("Cannot pool different consumer profiles")
     successes = sum(terminal["success"] for terminal in terminals)
     total_known = sum(terminal["known_input_tokens"] + terminal["known_output_tokens"]
-                      + terminal["maintenance_tokens"] for terminal in terminals)
+                      + (terminal["maintenance_tokens"] or 0) for terminal in terminals)
     unknown_tasks = sum(terminal["input_tokens"] is None or terminal["output_tokens"] is None
+                        or terminal["maintenance_tokens"] is None
                         for terminal in terminals)
     exact_tokens = total_known if not unknown_tasks else None
 
@@ -215,6 +223,16 @@ are rejected so test injection is never pooled with concrete local generation.
         result[f"{side}_tokens"] = None if unknown_count else known_count
         result[f"known_{side}_tokens"] = known_count
         result[f"unknown_{side}_calls"] = unknown_count
+    # Maintenance cost follows the same lower-bound/unknown accounting: the exact
+    # total stays None whenever any task's maintenance usage was unmeasured.
+    unknown_maintenance = sum(terminal["maintenance_tokens"] is None for terminal in terminals)
+    known_maintenance = sum(
+        terminal["maintenance_tokens"] for terminal in terminals
+        if terminal["maintenance_tokens"] is not None
+    )
+    result["maintenance_tokens"] = None if unknown_maintenance else known_maintenance
+    result["known_maintenance_tokens"] = known_maintenance
+    result["unknown_maintenance_tasks"] = unknown_maintenance
     for name, pair in zip(("contradiction", "false_memory", "repeated_error"), QUALITY_PAIRS):
         detail = quality(*pair)
         result[f"{name}_rate"] = detail["rate"]

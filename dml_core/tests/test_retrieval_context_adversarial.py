@@ -62,8 +62,9 @@ def test_ranked_capability_is_narrow_and_success_never_reads_recent_state():
         observed.append(kwargs)
         assert query is vector
         assert set(kwargs) == {"tenant_id", "client_id", "session_id", "instance_id",
-            "kinds", "top_k", "strict_scope", "as_of", "eligible"}
+            "kinds", "top_k", "strict_scope", "as_of", "eligible", "similarity_threshold"}
         assert kwargs["strict_scope"] is True
+        assert kwargs["similarity_threshold"] is None
         assert kwargs["as_of"] == 100.0
         assert kwargs["kinds"] == ("note",)
         assert kwargs["eligible"](item(3, expires_at=100.001))

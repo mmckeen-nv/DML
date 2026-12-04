@@ -261,7 +261,7 @@ def test_router_budget_binds_returned_context(tmp_path):
         adapter.close(persist=False)
 
 
-def test_router_threshold_reaches_store_and_is_restored(tmp_path, monkeypatch):
+def test_router_threshold_passed_through_without_mutating_store(tmp_path, monkeypatch):
     adapter = _adapter(tmp_path, router={"enabled": True, "profile": "research"})
     try:
         adapter.ingest(_text_for_index(1), meta={"kind": "note", "source": "note"})
@@ -270,13 +270,15 @@ def test_router_threshold_reaches_store_and_is_restored(tmp_path, monkeypatch):
         configured = adapter.store.similarity_threshold
 
         def spy(*args, **kwargs):
-            seen.append(adapter.store.similarity_threshold)
+            seen.append(kwargs.get("similarity_threshold"))
             return original(*args, **kwargs)
 
         monkeypatch.setattr(adapter.store, "retrieve_filtered", spy)
         adapter.retrieve_context("research literature survey", tenant_id="tenant")
-        assert seen and seen[0] == pytest.approx(0.5)  # research profile threshold
-        assert adapter.store.similarity_threshold == configured  # restored after the call
+        # F7: the research profile's threshold is passed through per-call...
+        assert seen and seen[0] == pytest.approx(0.5)
+        # ...and the store's configured threshold is never mutated (race-free).
+        assert adapter.store.similarity_threshold == configured
     finally:
         adapter.close(persist=False)
 
@@ -485,5 +487,81 @@ def test_maintenance_tokens_metered_through_aging(tmp_path):
         # The aged gist is what gets served, and the read split shows it.
         assert report["serving"]["served_gist"] is True
         assert report["cost"]["read"]["gist_tokens"] > 0
+    finally:
+        adapter.close(persist=False)
+
+
+def test_gated_scratch_does_not_shadow_verified_slot(tmp_path):
+    # C1 (shadowing): a gated scratch record that would rank first must not
+    # consume the top-k slot — gating runs before truncation, so the verified
+    # record below it is re-filled instead of the result collapsing to [].
+    adapter = _adapter(tmp_path)
+    try:
+        scratch = _ingest_action(adapter, "payments API docker deployment",
+                                 task_id="t-scratch", episode_id="e-scratch")
+        verified = _ingest_action(adapter, "payments API docker deployment",
+                                  task_id="t-verified", episode_id="e-verified")
+        entry = next(
+            entry for entry in adapter.agentic_promotion.scratch.entries
+            if entry.id == verified["memory_id"]
+        )
+        assert adapter.agentic_promotion.promote_to_verified(entry)
+
+        report = adapter.retrieve_context("payments API docker deployment",
+                                          kinds=["action"], top_k=1)
+        assert [item["id"] for item in report["items"]] == [str(verified["memory_id"])]
+        assert str(scratch["memory_id"]) in report["promotion_gate"]["gated_ids"]
+        assert report["top_k"] == 1
+    finally:
+        adapter.close(persist=False)
+
+
+def test_stale_gist_never_surfaces_through_literal_path(tmp_path):
+    # C2 (stale literal): after a corrected source invalidates its derived gist,
+    # the gist remains in store.items() but must not surface through the
+    # adapter's literal (or semantic) retrieval path.
+    adapter = _adapter(tmp_path, extra={"tau_s": 0.9})
+    try:
+        adapter.ingest("unique source text " * 40, meta={"kind": "note", "source": "n"})
+        src = adapter.store.items()[0]
+        src.fidelity = 0.4  # force abstraction on the next pass
+        adapter.run_aging(now=src.timestamp + 12 * 3600)
+        gist = adapter.store.items()[0]
+        assert gist.id != src.id
+
+        assert adapter.store.correct_node(
+            src.id, text="corrected text now",
+            embedding=adapter._embed_query("corrected text now"),
+        )
+        assert adapter.store._derived_summary_stale(gist)
+        # The store still holds the stale gist, so a literal match was possible.
+        assert any(item.id == gist.id for item in adapter.store.items())
+
+        report = adapter.retrieve_context("unique source text", kinds=["note"])
+        assert all(item["id"] != str(gist.id) for item in report["items"])
+    finally:
+        adapter.close(persist=False)
+
+
+def test_run_aging_accepts_injected_clock_without_wall_time(tmp_path):
+    # F8 (clock injection): a simulated timestamp drives aging through the
+    # maintenance metering path, so long-horizon workloads can advance weeks in
+    # milliseconds without wall-clock.
+    adapter = _adapter(tmp_path, extra={"tau_s": 0.9})
+    try:
+        adapter.ingest("clock-injectable aging candidate",
+                       meta={"kind": "note", "source": "n"})
+        item = adapter.store.items()[0]
+        item.fidelity = 0.5  # drive abstraction on the next pass
+        sim_time = item.timestamp + 24 * 3600  # one simulated day, instantly
+
+        adapter.run_aging(now=sim_time)
+
+        aged = adapter.store.items()[0]
+        assert aged.meta.get("_aged_at") == sim_time
+        assert aged.level >= 1  # abstraction advanced under injected time
+
+        report = adapter.retrieve_context("clock-injectable aging candidate", kinds=["note"])
+        assert report["cost"]["maintenance"]["summarizer_calls"] >= 1
     finally:
         adapter.close(persist=False)

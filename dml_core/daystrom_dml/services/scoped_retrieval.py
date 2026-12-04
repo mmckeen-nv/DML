@@ -59,10 +59,11 @@ class FilteredRetriever(Protocol):
         session_id: str | None,
         instance_id: str | None,
         kinds: tuple[str, ...] | None,
-        top_k: int,
+        top_k: int | None,
         strict_scope: bool,
         as_of: float,
         eligible: Callable[[MemoryItem], bool],
+        similarity_threshold: float | None,
     ) -> list[MemoryItem]: ...
 
 
@@ -76,18 +77,24 @@ def select_scoped_context(
     recent_candidates: Callable[[], Sequence[MemoryItem]],
     query_embedding: np.ndarray,
     request: ScopedRetrievalRequest,
+    similarity_threshold: float | None = None,
+    overfetch: bool = False,
 ) -> list[MemoryItem]:
     """Select strict-scope context, with recent fallback on an empty success.
 
     Both read capabilities must refer to the same owned store state, with the
     caller retaining ownership across both calls. The recent candidate read is
     performed only after an empty successful ranked read. Suppression is supplied
-    as candidate eligibility before top-k.
+    as candidate eligibility before top-k. ``similarity_threshold`` is passed
+    through as a per-call override (never mutating store state); ``overfetch``
+    returns every above-threshold candidate so promotion gating can run before
+    top-k truncation.
     Preserve the existing distinction: semantic selection uses resolved kinds,
     while the recent fallback additionally filters the requested phase. Reader
     failures propagate; they never become successful recent-memory responses.
     """
     tenant_id, client_id, session_id, instance_id = request.scope
+    fetch_top_k = None if overfetch else request.top_k
     items = retrieve_filtered(
         query_embedding,
         tenant_id=tenant_id,
@@ -95,13 +102,14 @@ def select_scoped_context(
         session_id=session_id,
         instance_id=instance_id,
         kinds=request.kinds,
-        top_k=request.top_k,
+        top_k=fetch_top_k,
         strict_scope=True,
         as_of=request.as_of,
         eligible=lambda item: suppression_reason(
             item.meta or {}, now=request.as_of,
             include_quarantined=request.include_quarantined,
         ) is None,
+        similarity_threshold=similarity_threshold,
     )
     if items:
         return list(items)
