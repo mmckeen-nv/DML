@@ -523,7 +523,7 @@ def test_manifest(dataset):
     assert manifest["seed"] == generate.SEED == [20261116]
     # M10 qualification gate checklist (b): the curriculum seed must be
     # distinct from every seed the measurement harness uses or has burned.
-    forbidden = {0, 20260929, 20261106, 20261110, 20261112, 20261114}
+    forbidden = {0, 20260929, 20261106, 20261110, 20261112, 20261114, 20261204}
     assert forbidden.isdisjoint(generate.SEED), "curriculum seed is in the gate's forbidden seed set"
     assert manifest["consumer_profile"] == CONSUMER_PROFILE
     assert manifest["action_version"] == ACTION_VERSION
@@ -1617,28 +1617,23 @@ def _fact_key_tokens(payload):
 
 @pytest.fixture(scope="module")
 def measurement_key_tokens(tmp_path_factory):
-    """Token union of every fact/truth key in the measurement corpora:
-    pilot216 + heldout (byte-regenerated from the in-repo sealed generator),
-    heldout2 (the M10 qualification-gate workload; swept when its sealed copy
-    exists under DML_M8_WORKLOADS_DIR — its generator spec lives on the main
-    branch, not this worktree), and the 12 dev fixtures (in-repo)."""
+    """Token union of every fact/truth key in all four sealed workloads and
+    the 12 dev fixtures, byte-regenerated from the in-repo specifications."""
     tokens = set()
     out = tmp_path_factory.mktemp("sealed-keys")
     coverage = []
-    for workload, directory in (("pilot", "pilot216"), ("heldout", "heldout")):
+    for workload, directory in (
+        ("pilot", "pilot216"),
+        ("heldout", "heldout"),
+        ("heldout2", "heldout2"),
+        ("heldout3", "heldout3"),
+    ):
         sealed.generate_workload(workload, out / directory)
         scenarios = sorted((out / directory / "scenarios").glob("*.json"))
         assert scenarios, f"regenerated {directory} scenarios missing"
         for path in scenarios:
             tokens |= _fact_key_tokens(json.loads(path.read_text(encoding="utf-8")))
         coverage.append(f"{directory}:{len(scenarios)}")
-    heldout2_dir = M8_WORKLOADS_DIR / "heldout2" / "scenarios"
-    if heldout2_dir.is_dir():
-        scenarios = sorted(heldout2_dir.glob("*.json"))
-        assert scenarios, "on-disk heldout2 scenarios missing"
-        for path in scenarios:
-            tokens |= _fact_key_tokens(json.loads(path.read_text(encoding="utf-8")))
-        coverage.append(f"heldout2:{len(scenarios)}")
     fixtures = sorted(FIXTURES.glob("*.json"))
     assert fixtures, "m8 battery fixtures missing"
     for path in fixtures:

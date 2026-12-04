@@ -2,7 +2,9 @@
 
 **Status: proposed procedure, pending independent review. Nothing on this page is an executed gate. The verifier never moves; every run, pass or fail, is retained evidence.** This doc operationalizes the [M10 charter](m10-charter-2026-11-12.md) §Gates for exactly one adapter candidate (the curriculum-v4 LoRA retrain per the charter's plan). It follows the M8 closure pattern: regression gate first, leakage re-audit before any training-informed run, fresh sealed campaign, conservative statistics, predeclared decision rule.
 
-**Why a new sealed set:** the 2026-11-12 heldout campaign set (`heldout_`, seed 20261112, digest `4478cd7f…`) is **burned** — its failure decomposition informed curriculum v4, so it is no longer held out. The M10 quality bar runs on `heldout2`: seed 20261114, namespace `heldout2_`, 144 scenarios, same 1:2:1:2:4:2 family mix, entity pools and sentence templates disjoint by construction from pilot216, heldout, the 12 dev fixtures, and the curriculum (enforced by `dml_core/tests/test_m8_sealed_workloads.py`, zero-8-gram tests). The burned sets' regeneration digests are pinned in `sealed_workloads.PINNED_SET_DIGESTS` and enforced by test — extending the generator can never perturb them.
+**Why a new sealed set:** the 2026-11-12 heldout campaign set (`heldout_`, seed 20261112, digest `4478cd7f…`) is **burned** — its failure decomposition informed curriculum v4. The [2026-11-20 anti-drift audit](m10-drift-audit-2026-11-20.md) §D1 establishes that `heldout2` is also **adaptively burned**: its v4.1/v5 outcomes and episode shapes informed successor curricula and generator repairs. **heldout2 is exploratory only; any running or completed v6.1 heldout2 campaign is development evidence, not the decisive M10 gate.**
+
+The decisive M10 quality bar therefore runs once on `heldout3`: seed 20261204, namespace `heldout3_`, 144 scenarios, the same 1:2:1:2:4:2 family mix, all-new entity pools and first-token stems, and freshly constructed query frames and record phrasings (not substitutions into heldout2's sentences). Zero-8-gram and stem-disjointness tests cover pilot216, heldout, heldout2, the 12 dev fixtures, and a live-generated curriculum `out/`; all four regeneration digests are pinned in `sealed_workloads.PINNED_SET_DIGESTS` and enforced by test.
 
 Sealed-set digests (regenerate anywhere from the module; corpora are never committed):
 
@@ -10,11 +12,14 @@ Sealed-set digests (regenerate anywhere from the module; corpora are never commi
 |---|---|---|---|
 | pilot216 (dev pilot) | 20261110 | 216 | `db8b2ab10387fe9e089525456818e819d1c437c990acbcf0d7b8cf30bf8915fb` (pinned) |
 | heldout (BURNED) | 20261112 | 144 | `4478cd7fccf8533b13a1e1b72fe36054581f27daeada6cb3f5c552dfc00d7523` (pinned) |
-| heldout2 (this gate) | 20261114 | 144 | `15ed5697cc696b8b4fcf7c52e2849a14c5092385e6546ca1a2da8e264411af61` |
+| heldout2 (exploratory only — adaptively burned per the 2026-11-20 audit) | 20261114 | 144 | `15ed5697cc696b8b4fcf7c52e2849a14c5092385e6546ca1a2da8e264411af61` (pinned) |
+| heldout3 (decisive campaign) | 20261204 | 144 | `07bbd3ed0c14ca177acbbdc69e2207040306971ea310950c97d7798fbd6b616f` (pinned) |
 
 The pre-seal winnability audit of heldout2 found the M8 status_value-tail generator defect carried into the heldout2 builders (only 24/144 scenarios winnable: every changing_facts, explicit_corrections, conflicting_independent_sources, dependent_lookups and stable_memory_adverse episode lacked a record ending in ' is <value>.'). The heldout2 builders were repaired so every status_value truth has exact-tail support (144/144 winnable, enforced by `test_every_status_value_truth_has_exact_tail_support`); the earlier digest `5b1028f8…` is superseded before any execution and must never be used. pilot216/heldout keep their pinned bytes — their known-defective families are xfail-pinned in the test with the defect documented.
 
 Second re-seal, 2026-11-13: the dependent_lookups investigation ([m10-dependent-lookups-investigation-2026-11-12](m10-dependent-lookups-investigation-2026-11-12.md)) found two further family-specific generator defects the original audit could not see — arbitrary-substring `record_text_contains` rule truths (Defect A) and a 2-asked-parts vs 3-truth-entries mismatch (Defect B, the intermediate hop never asked). The heldout2 dependent_lookups builders were repaired (rule records now end with an exact ` is <value>.` tail and the rule truths are `status_value`; queries name the hop explicitly — 3 asked parts, 3 truth entries) and heldout2 was re-sealed at `15ed5697…` above. The intermediate digest `7016a781…` is **superseded pre-qualification-pass**: the v4.1 campaign ran against it and its FAIL stands as recorded, but no future run may cite it as the gate set. The winnability audit was extended to cover both defect classes (`test_every_record_text_contains_truth_has_word_bounded_support`, `test_asked_part_count_equals_truth_entry_count`); heldout2 passes 144/144 winnable under the extended audit, and the burned pilot216/heldout sets keep their pinned bytes with the parity defect xfail-pinned.
+
+**heldout3 pre-seal winnability (2026-12-04):** the heldout2 repairs are construction requirements, not post-failure fixes: every `status_value` truth has an exact ` is <value>.` supporting tail; every dependent query asks the terminal value, intermediate hop, and rule (3 asked parts = 3 truth entries); conflict truths carry both source values under distinct keys; every truth key exactly echoes a record `fact_key`; and all 48 `record_text_contains` rule truths have word-bounded support. All 144 scenarios pass every winnability leg with no heldout3 xfail.
 
 ## (a) Gate 1 — frozen M9 diagnostic, 6/6 regression
 
@@ -76,32 +81,32 @@ Chartered definitions (binding; the scorer implements exactly these):
 
 A 6/6 pass qualifies the candidate to proceed; it does not close anything. A failure is retained in full (jsonl + summary, sha256-pinned) and the candidate does not proceed to (c).
 
-## (b) Leakage re-audit — checklist (before any curriculum-v4 training)
+## (b) Leakage re-audit — checklist (before the decisive heldout3 campaign)
 
 Method per [m8-leakage-audit-2026-11-10](m8-leakage-audit-2026-11-10.md) (read-only auditor, programmatic, adversarial), extended to the new gate set:
 
-- [ ] **Repo gates green:** `pytest dml_core/tests/test_m8_sealed_workloads.py` — includes zero-8-gram heldout2↔{pilot216, heldout, dev fixtures, curriculum out/ when present} and the pinned pilot/heldout regeneration digests; `pytest` curriculum-generator leakage tests (entity disjointness, no fixture-text leakage).
-- [ ] **n-gram sweeps (both directions):** every dev-fixture text item, every sealed-corpus text item (pilot216, heldout, heldout2) vs every string in the curriculum v4 output `out/*.jsonl` — n=8 required, plus adversarial n=6 and n=5 near-miss sweeps. Zero overlap required at n=8; every n=6/n=5 hit adjudicated in writing (generic idiom vs content leak).
+- [ ] **Repo gates green:** `pytest dml_core/tests/test_m8_sealed_workloads.py` — includes live zero-8-gram heldout3↔{pilot216, heldout, heldout2, dev fixtures, freshly generated curriculum out/}, all-corpus stem disjointness, and all four pinned regeneration digests; `pytest` curriculum-generator leakage tests (entity disjointness, no fixture-text leakage).
+- [ ] **n-gram sweeps (both directions):** every dev-fixture text item and every sealed-corpus text item (pilot216, heldout, heldout2, heldout3) vs every string in the frozen candidate curriculum output `out/*.jsonl` — n=8 required, plus adversarial n=6 and n=5 near-miss sweeps. Zero overlap required at n=8; every n=6/n=5 hit adjudicated in writing (generic idiom vs content leak).
 - [ ] **Short-value containment:** truth values too short for 8-grams checked with the battery's word-bounded containment rule against curriculum bytes.
-- [ ] **Entity-pool audit:** heldout2 `*_H2` pools and curriculum v4 entity inventory checked against dev-fixture bytes and against each other — no shared full strings, no shared first-token stems (the 2026-11-10 audit's O4 class).
-- [ ] **Namespace/seed audit:** curriculum episode ids disjoint from `pilot216_`, `heldout_`, `heldout2_` and the 12 dev fixture ids; curriculum seed distinct from {0, 20260929, 20261106, 20261110, 20261112, 20261114}.
-- [ ] **Manifest hashes:** per-file sha256 of every training file (V3 data + curriculum v4) against the charter-§5 data manifest; the C1 condition from the 2026-11-10 audit — hash-level sweep of the actual V3 trajectories — must be closed, not re-attested.
-- [ ] **Seal regeneration on the execution machine:** regenerate heldout2 from `sealed_workloads.py` at the reviewed commit; `verify_seal` green; set digest equals `15ed5697…` above; regenerate pilot216 + heldout and confirm the pinned digests `db8b2ab1…` / `4478cd7f…` are unchanged.
+- [ ] **Entity-pool audit:** heldout3 `*_H3` pools checked against pilot216, heldout, heldout2, dev fixtures, and the candidate curriculum entity/key inventory — no shared full strings or first-token stems (the 2026-11-10 audit's O4 class), enforced by `test_heldout3_entity_stems_disjoint_from_every_prior_corpus`.
+- [ ] **Namespace/seed audit:** curriculum episode ids disjoint from `pilot216_`, `heldout_`, `heldout2_`, `heldout3_` and the 12 dev fixture ids; curriculum seed distinct from {0, 20260929, 20261106, 20261110, 20261112, 20261114, 20261204}.
+- [ ] **Manifest hashes:** per-file sha256 of every training file (V3 data + frozen candidate curriculum) against the charter-§5 data manifest; the C1 condition from the 2026-11-10 audit — hash-level sweep of the actual V3 trajectories — must be closed, not re-attested.
+- [ ] **Seal regeneration on the execution machine:** regenerate heldout3 from `sealed_workloads.py` at the reviewed commit; `verify_seal` green; set digest equals `07bbd3ed…` above; regenerate pilot216 + heldout + heldout2 and confirm the pinned digests `db8b2ab1…` / `4478cd7f…` / `15ed5697…` are unchanged.
 
 Verdict PASS / PASS-WITH-CONDITIONS / FAIL with per-item evidence; conditions close before the campaign run.
 
-## (c) Fresh campaign runbook — heldout2, 576 episodes
+## (c) Fresh campaign runbook — heldout3, 576 episodes
 
 144 scenarios × 4 arms (dml_memory, rag_memory, context_inline floor, no_memory policy floor) × seed 0. One shared admitted consumer per run (per-episode construction is the known 2.5× slowdown). Dry-run before any GPU minute:
 
 ```bash
 cd /home/test/DML-m8-neutral-smoke/dml_core
 # regenerate + reseal on the execution machine (digest must match the table above)
-PYTHONPATH=. python -m scripts.m8_battery.sealed_workloads --generate heldout2 --out /home/test/dml-debug/m10-gate-campaign-<candidate-id>-YYYYMMDD/heldout2
-PYTHONPATH=. python -m scripts.m8_battery.sealed_workloads --verify /home/test/dml-debug/m10-gate-campaign-<candidate-id>-YYYYMMDD/heldout2
+PYTHONPATH=. python -m scripts.m8_battery.sealed_workloads --generate heldout3 --out /home/test/dml-debug/m10-gate-campaign-<candidate-id>-YYYYMMDD/heldout3
+PYTHONPATH=. python -m scripts.m8_battery.sealed_workloads --verify /home/test/dml-debug/m10-gate-campaign-<candidate-id>-YYYYMMDD/heldout3
 # fixture + stream-digest validation only
 PYTHONPATH=. python -m scripts.m8_battery.runner_transport_native \
-  --scenarios-dir /home/test/dml-debug/m10-gate-campaign-<candidate-id>-YYYYMMDD/heldout2/scenarios \
+  --scenarios-dir /home/test/dml-debug/m10-gate-campaign-<candidate-id>-YYYYMMDD/heldout3/scenarios \
   --workdir-root /tmp/m10-gate-dry --output /tmp/m10-gate-dry.jsonl --dry-run
 ```
 
@@ -110,7 +115,7 @@ Campaign run (same pinned container / GPU window / runtime identity as (a); qual
 ```bash
 DML_DEV_RUNTIME=development-x86-20261102 PYTHONPATH=. \
 python -m scripts.m8_battery.runner_transport_native \
-  --scenarios-dir /home/test/dml-debug/m10-gate-campaign-<candidate-id>-YYYYMMDD/heldout2/scenarios \
+  --scenarios-dir /home/test/dml-debug/m10-gate-campaign-<candidate-id>-YYYYMMDD/heldout3/scenarios \
   --workdir-root /home/test/dml-debug/m10-gate-campaign-<candidate-id>-YYYYMMDD/work \
   --output      /home/test/dml-debug/m10-gate-campaign-<candidate-id>-YYYYMMDD/episodes.jsonl \
   --snapshot    /home/test/dml-debug/qwen3.5-9b-sft-v1-qualified-20261109/snapshot/ \
@@ -163,6 +168,6 @@ Pass or fail, retained under `/home/test/dml-debug/` with sha256-pinned artifact
 
 - `m10-train-<candidate-id>-YYYYMMDD/` — data manifest (per-file sha256), training config, generator commit, entity inventory, overlap-check output, hardware/runtime record, loss curves.
 - `m10-gate-diagnostic-<candidate-id>-YYYYMMDD/` — the single diagnostic run's jsonl + summary.
-- `m10-gate-campaign-<candidate-id>-YYYYMMDD/` — the sealed heldout2 corpus (manifest.json + scenarios/), the campaign jsonl, the statistics script + its output, and the per-class failure decomposition of every unsupported final (the charter's four classes: claim-idiom key mismatch, partial multi-part coverage, total miss, conflict declaration gap — plus any new class, named and exemplared).
+- `m10-gate-campaign-<candidate-id>-YYYYMMDD/` — the sealed heldout3 corpus (manifest.json + scenarios/), the campaign jsonl, the statistics script + its output, and the per-class failure decomposition of every unsupported final (the charter's four classes: claim-idiom key mismatch, partial multi-part coverage, total miss, conflict declaration gap — plus any new class, named and exemplared).
 
 Failures are retained, never tuned away; a failing run is evidence and the input to any successor curriculum, exactly as the burned 2026-11-12 campaign fed this one.

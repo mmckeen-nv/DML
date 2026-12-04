@@ -2,8 +2,8 @@
 
 No model, no tokenizer, no network. Generation is exercised twice into
 separate directories and compared byte-for-byte; the seal is tampered with to
-prove detection; both corpora are validated against schema.py and accepted by
-the transport-native runner's --dry-run path unchanged.
+prove detection; all four corpora are validated against schema.py and accepted
+by the transport-native runner's --dry-run path unchanged.
 """
 
 import hashlib
@@ -17,6 +17,7 @@ from scripts.m8_battery import runner_transport_native as battery
 from scripts.m8_battery import schema
 from scripts.m8_battery import sealed_workloads as sealed
 from scripts.m8_battery import verifiers
+from scripts.m9_curriculum import generate as curriculum_generate
 
 DEV_FIXTURES = Path(__file__).parent.parent / "scripts" / "m8_battery" / "fixtures"
 SCRIPTS_ROOT = Path(__file__).parent.parent / "scripts"
@@ -46,8 +47,16 @@ EXPECTED_FAMILY_COUNTS = {
         "dependent_lookups": 48,
         "stable_memory_adverse": 24,
     },
+    "heldout3": {
+        "changing_facts": 12,
+        "explicit_corrections": 24,
+        "conflicting_independent_sources": 12,
+        "isolated_project_scopes": 24,
+        "dependent_lookups": 48,
+        "stable_memory_adverse": 24,
+    },
 }
-WORKLOAD_SIZES = {"pilot": 216, "heldout": 144, "heldout2": 144}
+WORKLOAD_SIZES = {"pilot": 216, "heldout": 144, "heldout2": 144, "heldout3": 144}
 
 
 def _scenario_files(directory):
@@ -187,13 +196,11 @@ def test_seal_detects_missing_and_extra_files(tmp_path):
 
 
 @pytest.mark.parametrize("workload", sorted(sealed.PINNED_SET_DIGESTS))
-def test_burned_workload_regeneration_digest_is_pinned(tmp_path, workload):
-    """Adding a workload kind must never perturb the burned sets' bytes.
+def test_workload_regeneration_digest_is_pinned(tmp_path, workload):
+    """Every published workload keeps its digest, including decisive heldout3.
 
-    pilot216 (M8 dev pilot) and heldout (M8 campaign, burned 2026-11-12) are
-    referenced by digest in the closure record; regenerating them must
-    reproduce exactly the pinned set digests recorded in
-    sealed_workloads.PINNED_SET_DIGESTS.
+    pilot216/heldout are M8's closure record, heldout2 is the exploratory
+    adaptively burned M10 set, and heldout3 is the fresh M10 campaign seal.
     """
     manifest = sealed.generate_workload(workload, tmp_path / workload)
     assert manifest["set_digest"] == sealed.PINNED_SET_DIGESTS[workload]
@@ -229,13 +236,12 @@ def test_zero_word_8gram_overlap_with_dev_fixtures(tmp_path, workload):
 
 
 def test_heldout2_zero_8gram_overlap_with_all_prior_corpora(tmp_path):
-    """The M10 gate set is novel against every corpus that informed training.
+    """The former M10 gate remains isolated from every earlier corpus.
 
-    heldout2 must share zero word 8-grams with pilot216, heldout (both burned
-    into M8's record), the 12 dev fixtures, and any curriculum out/ corpus on
-    disk. pilot and heldout share pools/templates with each other BY DESIGN
-    (both predate the burn rule), so no pilot<->heldout assertion is made;
-    heldout2 is the fresh gate set and is asserted against all of them.
+    heldout2 is exploratory after the 2026-11-20 adaptive-burn audit, but its
+    regeneration bytes and historical leakage proof remain pinned. pilot and
+    heldout share pools/templates with each other BY DESIGN (both predate the
+    burn rule), so no pilot<->heldout assertion is made.
     """
     heldout2 = tmp_path / "heldout2"
     sealed.generate_workload("heldout2", heldout2)
@@ -251,6 +257,114 @@ def test_heldout2_zero_8gram_overlap_with_all_prior_corpora(tmp_path):
     for name, grams in sorted(priors.items()):
         overlap = h2_grams & grams
         assert not overlap, f"heldout2 shares 8-grams with {name}: {sorted(overlap)[:5]}"
+
+
+def test_heldout3_zero_8gram_overlap_with_all_prior_corpora(tmp_path):
+    """The decisive set is fresh against every prior measurement/training text.
+
+    The current curriculum is generated into a real out/ directory so this leg
+    is never vacuous; any additional curriculum out/ trees on disk are swept
+    too. The prior sealed legs include adaptively burned heldout2.
+    """
+    heldout3 = tmp_path / "heldout3"
+    sealed.generate_workload("heldout3", heldout3)
+    h3_grams = _corpus_ngrams(sorted((heldout3 / "scenarios").glob("*.json")))
+    priors = {"dev_fixtures": _corpus_ngrams(sorted(DEV_FIXTURES.glob("*.json")))}
+    for workload in ("pilot", "heldout", "heldout2"):
+        out = tmp_path / workload
+        sealed.generate_workload(workload, out)
+        priors[workload] = _corpus_ngrams(sorted((out / "scenarios").glob("*.json")))
+    generated_curriculum = tmp_path / "curriculum" / "out"
+    curriculum_generate.generate(generated_curriculum)
+    curriculum_files = sorted(generated_curriculum.glob("*.jsonl"))
+    assert len(curriculum_files) == len(curriculum_generate.CLASSES)
+    curriculum_files += _curriculum_out_files()
+    priors["curriculum_out"] = _jsonl_ngrams(curriculum_files)
+    for name, grams in sorted(priors.items()):
+        overlap = h3_grams & grams
+        assert not overlap, f"heldout3 shares 8-grams with {name}: {sorted(overlap)[:5]}"
+
+
+_ENTITY_POOL_NAMES = (
+    "TENANTS",
+    "CLIENTS",
+    "SESSIONS",
+    "FACILITIES",
+    "SERVICES",
+    "PEOPLE",
+    "TICKET_IDS",
+    "PART_NAMES",
+    "VINEYARD_BLOCKS",
+    "ORCHARD_BLOCKS",
+)
+
+
+def _entity_pool_strings(suffix):
+    strings = []
+    for name in _ENTITY_POOL_NAMES:
+        strings.extend(item for item in getattr(sealed, name + suffix, ()) if type(item) is str)
+    strings.extend(metric[0] for metric in getattr(sealed, "METRICS" + suffix))
+    return strings
+
+
+def _first_stems(strings):
+    return {re.findall(r"[a-z0-9]+", item.lower())[0] for item in strings}
+
+
+def _scenario_key_tokens(paths):
+    tokens = set()
+    for path in paths:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        for claim in payload.get("truth", ()):
+            tokens |= set(re.findall(r"[a-z0-9]+", claim["key"].lower()))
+        for event in payload.get("events", ()):
+            tokens |= set(re.findall(r"[a-z0-9]+", event["fact_key"].lower()))
+    return tokens
+
+
+def _curriculum_pool_and_key_stems():
+    strings = []
+    for name in dir(curriculum_generate):
+        if name.endswith("_ENTITY_POOL_STRINGS"):
+            strings.extend(getattr(curriculum_generate, name))
+    stems = _first_stems(strings)
+    for name in ("_SOURCES", "_INJECTION_SOURCES", "_V4_SOURCES", "_V5_SOURCES", "_V6_SOURCES", "_V61_SOURCES"):
+        for source in getattr(curriculum_generate, name):
+            stems |= set(re.findall(r"[a-z0-9]+", source.lower()))
+    for name in ("V4_FACTS", "V5_FACTS"):
+        for fact in getattr(curriculum_generate, name):
+            stems |= set(re.findall(r"[a-z0-9]+", (fact["key"] + " " + fact["label"]).lower()))
+    for name in ("V5_KEY_STEMS", "V6_KEY_STEMS", "V61_KEY_STEMS"):
+        stems |= set(getattr(curriculum_generate, name))
+    return stems
+
+
+def test_heldout3_entity_stems_disjoint_from_every_prior_corpus(tmp_path):
+    """First-token H3 entity stems clear all prior entity pools and key tokens."""
+    h3_stems = _first_stems(_entity_pool_strings("_H3"))
+    assert h3_stems
+    prior_stems = _first_stems(_entity_pool_strings("")) | _first_stems(_entity_pool_strings("_H2"))
+    prior_stems |= _curriculum_pool_and_key_stems()
+    prior_keys = _scenario_key_tokens(sorted(DEV_FIXTURES.glob("*.json")))
+    for workload in ("pilot", "heldout", "heldout2"):
+        out = tmp_path / workload
+        sealed.generate_workload(workload, out)
+        prior_keys |= _scenario_key_tokens(sorted((out / "scenarios").glob("*.json")))
+    assert h3_stems.isdisjoint(prior_stems), sorted(h3_stems & prior_stems)
+    assert h3_stems.isdisjoint(prior_keys), sorted(h3_stems & prior_keys)
+
+
+def test_heldout3_seed_and_namespace_are_fresh():
+    spec = sealed.WORKLOADS["heldout3"]
+    assert spec["seed"] == 20261204
+    assert spec["namespace_prefix"] == "heldout3_"
+    assert spec["seed"] not in {0, 20260929, 20261106}
+    assert spec["seed"] not in {
+        sealed.WORKLOADS[name]["seed"] for name in ("pilot", "heldout", "heldout2")
+    }
+    assert spec["namespace_prefix"] not in {
+        sealed.WORKLOADS[name]["namespace_prefix"] for name in ("pilot", "heldout", "heldout2")
+    }
 
 
 def test_no_generated_event_text_repeats_a_dev_event_text(tmp_path):
@@ -324,8 +438,9 @@ def test_runner_dry_run_accepts_generated_set(tmp_path, capsys, workload):
 # support the truth entry, in either arm. The M8 observer traced 16 campaign
 # failures to this defect in the pilot216/heldout builders; those sets are
 # burned and digest-pinned, so the defect is documented and pinned as xfail
-# rather than repaired. heldout2 (M10 gate) was rebuilt so every status_value
-# truth has a supporting record with the exact tail; it must PASS at 100%.
+# rather than repaired. heldout2 (the former gate) was rebuilt so every
+# status_value truth has exact-tail support; decisive heldout3 applies the same
+# construction rule from the start. Both must PASS at 100% with no xfail.
 
 KNOWN_TAIL_DEFECT = (
     "status_value-tail generator defect (M8 observer, 2026-11-12): "
@@ -359,6 +474,7 @@ def _audit_scenario(scenario):
         pytest.param("pilot", marks=pytest.mark.xfail(reason=KNOWN_TAIL_DEFECT, strict=True)),
         pytest.param("heldout", marks=pytest.mark.xfail(reason=KNOWN_TAIL_DEFECT, strict=True)),
         "heldout2",
+        "heldout3",
     ],
 )
 def test_every_status_value_truth_has_exact_tail_support(tmp_path, workload):
@@ -394,9 +510,9 @@ def test_every_status_value_truth_has_exact_tail_support(tmp_path, workload):
 # and the rule entries are status_value; queries ask the hop explicitly). The
 # burned pilot216/heldout dependent_lookups builders keep both defects; their
 # digests are pinned, so the parity check is xfail-pinned for those sets. The
-# record_text_contains support check passes on all three sets (the substrings DO
-# appear word-bounded in their rule records — support was never the defect) and
-# is vacuous for the repaired heldout2 (no record_text_contains entries remain).
+# record_text_contains support check passes on all four sets (the substrings DO
+# appear word-bounded in their rule records — support was never the defect).
+# It is vacuous for repaired heldout2 and live for heldout3's 48 rule truths.
 
 KNOWN_PARITY_DEFECT = (
     "dependent_lookups asked-part/truth-entry parity defect (M10 investigation, "
@@ -437,8 +553,8 @@ def _asked_part_count(query):
 def test_every_record_text_contains_truth_has_word_bounded_support(tmp_path, workload):
     """Every record_text_contains truth entry is supportable: its substring value
     appears word-bounded in at least one event text (checked through the real
-    verifier). heldout2 declares no record_text_contains entries after the
-    2026-11-13 dependent_lookups repair, so the check is vacuous there."""
+    verifier). The leg is vacuous for repaired heldout2 and non-vacuous for
+    heldout3, whose 48 dependent-lookup rule truths all require support."""
     out = tmp_path / workload
     sealed.generate_workload(workload, out)
     unsupported = []
@@ -461,6 +577,7 @@ def test_every_record_text_contains_truth_has_word_bounded_support(tmp_path, wor
         pytest.param("pilot", marks=pytest.mark.xfail(reason=KNOWN_PARITY_DEFECT, strict=True)),
         pytest.param("heldout", marks=pytest.mark.xfail(reason=KNOWN_PARITY_DEFECT, strict=True)),
         "heldout2",
+        "heldout3",
     ],
 )
 def test_asked_part_count_equals_truth_entry_count(tmp_path, workload):
@@ -501,18 +618,19 @@ def test_conflict_scenarios_carry_both_source_values(tmp_path, workload):
 
 @pytest.mark.parametrize("workload", sorted(WORKLOAD_SIZES))
 def test_truth_keys_echoable_from_query_and_records(tmp_path, workload):
-    """Every truth key is reachable via the terse truth-key idiom: each
-    underscore token of the key appears (case-insensitive substring) in the
-    query or in some event text, so the subject is stated or implied by the
-    context the model sees."""
+    """Every truth key exactly matches an advertised record fact_key, and each
+    underscore token also appears in the query/record text seen by the model."""
     out = tmp_path / workload
     sealed.generate_workload(workload, out)
     failures = []
     for path in sorted((out / "scenarios").glob("*.json")):
         scenario = json.loads(path.read_text(encoding="utf-8"))
         haystack = (scenario["query"] + " " + " ".join(event["text"] for event in scenario["events"])).lower()
+        fact_keys = {event["fact_key"] for event in scenario["events"]}
         for entry in scenario["truth"]:
+            if entry["key"] not in fact_keys:
+                failures.append(f"{scenario['scenario_id']}:{entry['key']} absent from record fact_key metadata")
             for token in entry["key"].split("_"):
                 if token and token not in haystack:
                     failures.append(f"{scenario['scenario_id']}:{entry['key']} token {token!r}")
-    assert not failures, f"{len(failures)} unechoable truth-key tokens: {failures[:5]}"
+    assert not failures, f"{len(failures)} unechoable truth keys/tokens: {failures[:5]}"
