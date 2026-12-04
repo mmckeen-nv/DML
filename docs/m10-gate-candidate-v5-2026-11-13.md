@@ -18,7 +18,7 @@ changing_facts 12/12 · explicit_corrections 24/24 · conflicts 11/12 · isolate
 ## Analysis
 
 - Trajectory: 21.5% → 41.0% → **63.9%**. The curriculum mechanism works; the user's quality objection is met (clause 1).
-- The parity clause fails on a tie: 4/4 discordant pairs. **48/144 scenarios (dependent_lookups) are mutual zeros** — winnable by construction post-re-seal, unsolved by either backend: the chained-lookup capability did not transfer from the v5 `dependent_lookup_chain` class. Outside that family: dml 92/96 vs rag 91/96 — and dml leads the adverse family 23/20.
+- The parity clause fails on a tie: 4/4 discordant pairs. **48/144 scenarios (dependent_lookups) are mutual zeros** — winnable by construction post-re-seal, unsolved by either backend: the chained-lookup capability did not transfer from the v5 `dependent_lookup_chain` class. Outside that family: dml 92/96 vs rag 92/96 (corrected 2026-12-04 from 91 — a doc typo; the sha-pinned evidence and per-family matrix both give 92) — and dml leads the adverse family 23/20.
 - dependent_lookups non-transfer is now THE question: did the policy attempt the second retrieve keyed on the discovered token? Decomposition of the 48 episodes decides v6's target.
 
 Evidence: `/home/test/dml-debug/m10-campaign-v5-20261113/` (sha256-pinned): campaign.jsonl, summary, scorer, statistics.
