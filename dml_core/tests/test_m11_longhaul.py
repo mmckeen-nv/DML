@@ -185,6 +185,32 @@ def test_record_ids_contiguous_and_timestamps_monotone(tmp_path):
     assert max(timestamps) <= m11.SIM_END
 
 
+def test_correction_chains_are_adjacent(tmp_path):
+    # Every correction points at the IMMEDIATELY preceding version of its
+    # (topic, fact_key) chain: v_k corrects v_{k-1}, including the v2->v1
+    # edge (the chain head is a real predecessor). The 2026-12-04 generator
+    # defect dropped v2->v1 (truthiness guard on the 0-based index) and
+    # shifted later edges one version back; the RAG arm's admission contract
+    # hard-rejects the resulting unchained duplicates.
+    out = tmp_path / "longhaul"
+    m11.generate_workload(out)
+    events, _queries, _manifest = m11.read_workload(out)
+    by_key = {}
+    for e in events:
+        by_key.setdefault((e["metadata"]["topic"], e["fact_key"]), {})[e["version"]] = e
+    chained = 0
+    for chain in by_key.values():
+        for version, event in chain.items():
+            if version == 1:
+                assert event["corrects"] is None
+                continue
+            chained += 1
+            predecessor = chain[version - 1]
+            assert event["corrects"] == predecessor["record_id"], (
+                f"v{version} of {event['fact_key']} must correct v{version - 1}")
+    assert chained >= 40
+
+
 # --- arcs and content ----------------------------------------------------------
 
 
