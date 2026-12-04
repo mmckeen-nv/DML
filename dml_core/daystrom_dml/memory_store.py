@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import heapq
 import copy
+import hashlib
 import logging
 import math
 import random
@@ -35,6 +36,12 @@ def _merge_disabled(meta: Dict) -> bool:
     )
 
 
+def _text_digest(text: str) -> str:
+    """Content binding for derived-node staleness checks (F2)."""
+
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+
 @dataclass
 class MemoryItem:
     """Container for a single memory element."""
@@ -56,6 +63,8 @@ class MemoryItem:
         return [self.id]
 
     def cached_summary(self, max_len: int = 256) -> str:
+        if self.meta and self.meta.get("summary_stale"):
+            return ""
         summary = ""
         if self.meta is not None:
             decision = self.meta.get("content_update_decision")
@@ -109,6 +118,7 @@ class MemoryStore:
         start_aging_loop: bool = True,
         enable_quality_on_retrieval: bool = False,
         similarity_threshold: float = 0.0,
+        level_weight: float = 0.25,
         ann_min_items: int = 0,
         ann_candidate_multiplier: int = 8,
         scope_cache_bytes: int = 64 * 1024 * 1024,
@@ -144,6 +154,9 @@ class MemoryStore:
         self._ann_candidate_multiplier = max(1, ann_candidate_multiplier)
         self.quality_threshold = -0.1
         self.similarity_threshold = float(max(-1.0, min(1.0, similarity_threshold)))
+        # Gist-first ranking (F3): abstraction level is a load-bearing score term,
+        # so a gist outranks an equally similar raw record.
+        self.level_weight = float(max(0.0, level_weight))
         # Expensive quality/repair checks can be deferred to a maintenance pass.
         self.enable_quality_on_retrieval = bool(enable_quality_on_retrieval)
         self._vector_backend = vector_backend if vector_backend is not None else get_vector_backend()
@@ -218,8 +231,11 @@ class MemoryStore:
                 return []
             query_vec = np.asarray(query_embedding, dtype=np.float32)
             candidates, key_matrix = self._embedding_snapshot(query_vec.size)
+            candidates = [item for item in candidates if not self._derived_summary_stale(item)]
             if not candidates:
                 return []
+            if key_matrix is not None:
+                key_matrix = np.stack([item.embedding for item in candidates]).astype(np.float32)
             scores, similarities = self._score_candidates(
                 candidates, query_vec, now, key_matrix=key_matrix
             )
@@ -255,7 +271,8 @@ class MemoryStore:
             candidates = [
                 item
                 for item in source
-                if self._matches_filters(
+                if not self._derived_summary_stale(item)
+                and self._matches_filters(
                     item,
                     tenant_id=tenant_id,
                     client_id=client_id,
@@ -304,6 +321,8 @@ class MemoryStore:
         with self._lock:
             for ordinal, item in enumerate(self._items):
                 meta = item.meta or {}
+                if self._derived_summary_stale(item):
+                    continue
                 if not self._matches_filters(
                     item,
                     tenant_id=tenant_id,
@@ -539,11 +558,17 @@ class MemoryStore:
             ]
 
     def decay_step(self, now: Optional[float] = None) -> None:
-        """Public hook used in tests to simulate ageing."""
+        """Public hook used in tests to simulate ageing.
 
+        One pass at one effective time: decay, then abstraction. Repeating a
+        pass at the same effective time changes no records and makes no model
+        calls (F2 idempotence).
+        """
+
+        now = time.time() if now is None else now
         with self._lock:
             self._apply_decay(now=now)
-            self._abstract_low_fidelity()
+            self._abstract_low_fidelity(now=now)
 
     # ------------------------------------------------------------------
     # internal helpers
@@ -869,6 +894,7 @@ class MemoryStore:
             + self.eta * recency
             + self.gamma * item.salience
             + self.kappa * item.fidelity
+            + self.level_weight * item.level
         )
 
     def _enforce_capacity(self) -> None:
@@ -892,9 +918,7 @@ class MemoryStore:
                 if self._aging_callback is not None:
                     self._aging_callback()
                 else:
-                    with self._lock:
-                        self._apply_decay()
-                        self._abstract_low_fidelity()
+                    self.decay_step()
             except Exception:
                 LOGGER.exception("Memory aging failed")
             self._stop_event.wait(5.0)
@@ -902,40 +926,81 @@ class MemoryStore:
     def _apply_decay(self, now: Optional[float] = None) -> None:
         now = time.time() if now is None else now
         for item in self._items:
+            meta = item.meta if item.meta is not None else {}
+            item.meta = meta
+            if meta.get("_aged_at") == now:
+                # Idempotent replay of a pass at the same effective time.
+                continue
             age = utils.age_in_hours(item.timestamp, now)
             recency = 1.0 / (1.0 + age)
             lambda_star = utils.sigmoid(self.beta_r * recency - self.beta_a * age)
-            item.fidelity = float(max(0.0, min(1.0, lambda_star)))
-            item.level = min(self.K, max(0, int((1.0 - item.fidelity) * self.K)))
+            fidelity = float(max(0.0, min(1.0, lambda_star)))
+            # F2 invariant: decay never raises fidelity...
+            item.fidelity = min(float(item.fidelity), fidelity)
+            level = min(self.K, max(0, int((1.0 - item.fidelity) * self.K)))
+            # ...and never regresses abstraction level.
+            item.level = max(int(item.level), level)
+            meta["_aged_at"] = now
 
-    def _abstract_low_fidelity(self) -> None:
-        new_items: List[MemoryItem] = []
+    def _abstract_low_fidelity(self, now: Optional[float] = None) -> None:
+        now = time.time() if now is None else now
+        gists: Dict[int, MemoryItem] = {}
+        archived: Dict[int, MemoryItem] = {}
         for item in list(self._items):
-            if item.fidelity < self.tau_s and item.level < self.K:
-                summary_text = self._generate_summary(item.text, max_len=256)
-                if not summary_text:
-                    summary_text = item.text[:253] + "..."
-                summary_embedding = item.embedding.copy()
-                new_item = MemoryItem(
-                    id=self._next_id(),
-                    text=summary_text,
-                    embedding=summary_embedding,
-                    timestamp=time.time(),
-                    salience=item.salience * 0.9,
-                    fidelity=min(1.0, item.fidelity + 0.5),
-                    level=item.level + 1,
-                    meta={"abstracted_from": item.id, "summary": summary_text},
-                    summary_of=list({item.id, *item.summary_of}),
-                )
-                self._assign_lattice_placement(new_item)
-                self._register_lineage(new_item)
-                item.meta.setdefault("abstracted", True)
-                item.meta.setdefault("summary", self._generate_summary(item.text, max_len=256))
-                item.fidelity *= 0.5
-                new_items.append(new_item)
-        self._items.extend(new_items)
-        if new_items:
-            self._invalidate_embedding_cache()
+            meta = item.meta if item.meta is not None else {}
+            item.meta = meta
+            if meta.get("_abstracted_at") == now:
+                # Already abstracted by this effective-time pass; a replay must
+                # not add duplicate active nodes.
+                continue
+            if item.fidelity >= self.tau_s or item.level >= self.K:
+                continue
+            summary_text = self._generate_summary(item.text, max_len=256)
+            if not summary_text:
+                summary_text = item.text[:253] + "..."
+            source_ids = list(dict.fromkeys([item.id, *item.summary_of]))
+            source_digests = {}
+            for source_id in source_ids:
+                source = item if source_id == item.id else self._lineage.get(source_id)
+                if source is not None:
+                    source_digests[str(source_id)] = _text_digest(source.text)
+            # The gist inherits the source's full authority metadata (scope,
+            # trust, kind, lifecycle, expiry, provenance); only derivation
+            # fields change.
+            gist_meta = copy.deepcopy(meta)
+            gist_meta.update({
+                "abstracted_from": item.id,
+                "summary": summary_text,
+                "source_digests": source_digests,
+                "_aged_at": now,
+                "_abstracted_at": now,
+            })
+            gist_meta.pop("summary_stale", None)
+            gist = MemoryItem(
+                id=self._next_id(),
+                text=summary_text,
+                embedding=item.embedding.copy(),
+                # Never refresh recency or boost authority through abstraction.
+                timestamp=item.timestamp,
+                salience=item.salience,
+                fidelity=float(item.fidelity),
+                level=min(self.K, int(item.level) + 1),
+                meta=gist_meta,
+                summary_of=source_ids,
+            )
+            gists[item.id] = gist
+            archived[item.id] = copy.deepcopy(item)
+        if not gists:
+            return
+        # Replace each abstracted source in the active projection with its
+        # gist; the source survives only as an immutable lineage archive.
+        self._items = [gists.get(item.id, item) for item in self._items]
+        for source_id, snapshot in archived.items():
+            self._lineage[source_id] = snapshot
+        for gist in gists.values():
+            self._assign_lattice_placement(gist)
+            self._register_lineage(gist)
+        self._invalidate_embedding_cache()
         self._enforce_capacity()
 
     # ------------------------------------------------------------------
@@ -943,6 +1008,68 @@ class MemoryStore:
     # ------------------------------------------------------------------
     def _register_lineage(self, item: MemoryItem) -> None:
         self._lineage[item.id] = item
+
+    def _derived_summary_stale(self, item: MemoryItem) -> bool:
+        """A derived node is unservable when marked stale or when a bound
+        source's current text no longer matches the digest recorded at
+        derivation time (F2: corrections invalidate summaries up the ladder).
+        """
+
+        meta = item.meta or {}
+        if meta.get("summary_stale"):
+            return True
+        digests = meta.get("source_digests")
+        if not isinstance(digests, dict) or not digests:
+            return False
+        for raw_id, expected in digests.items():
+            try:
+                source = self._lineage.get(int(raw_id))
+            except (TypeError, ValueError):
+                continue
+            if source is None:
+                continue
+            if _text_digest(source.text) != expected:
+                return True
+        return False
+
+    def correct_node(
+        self, item_id: int, *, text: str, embedding: np.ndarray
+    ) -> bool:
+        """Rewrite a node's text (legacy correction) and invalidate every
+        derivation built on it, so stale gists can no longer be served.
+
+        The corrected node's timestamp is preserved: a correction is not a
+        recency refresh.
+        """
+
+        with self._lock:
+            target = next((it for it in self._items if it.id == item_id), None)
+            if target is None:
+                target = self._lineage.get(item_id)
+            if target is None:
+                return False
+            target.text = str(text)
+            target.embedding = np.asarray(embedding, dtype=np.float32)
+            meta = target.meta if target.meta is not None else {}
+            target.meta = meta
+            meta.pop("summary", None)
+            self._cache_summary(target, target.text)
+            self._register_lineage(target)
+            # Mark the whole derivation ladder stale, transitively.
+            stale_ids = {int(item_id)}
+            changed = True
+            while changed:
+                changed = False
+                for node in list(self._items) + list(self._lineage.values()):
+                    if node.id in stale_ids:
+                        continue
+                    if stale_ids.intersection(int(sid) for sid in (node.summary_of or [])):
+                        node.meta = node.meta if node.meta is not None else {}
+                        node.meta["summary_stale"] = True
+                        stale_ids.add(node.id)
+                        changed = True
+            self._invalidate_embedding_cache()
+            return True
 
     def _reconstruct_item(self, entry: Dict[str, Any]) -> Optional[MemoryItem]:
         try:
@@ -1004,11 +1131,13 @@ class MemoryStore:
         recency = 1.0 / (1.0 + ages)
         salience = np.array([item.salience for item in items], dtype=np.float32)
         fidelity = np.array([item.fidelity for item in items], dtype=np.float32)
+        levels = np.array([item.level for item in items], dtype=np.float32)
         scores = (
             similarities
             + self.eta * recency
             + self.gamma * salience
             + self.kappa * fidelity
+            + self.level_weight * levels
         )
         if self.enable_quality_on_retrieval:
             for item, similarity in zip(items, similarities):
@@ -1134,12 +1263,87 @@ class MemoryStore:
         with self._lock:
             return [self._lineage[it] for it in ids if it in self._lineage]
 
+    def lineage_drilldown(
+        self,
+        item_id: int,
+        *,
+        tenant_id: Optional[str] = None,
+        client_id: Optional[str] = None,
+        session_id: Optional[str] = None,
+        instance_id: Optional[str] = None,
+        limit: int = 32,
+    ) -> List[MemoryItem]:
+        """Bounded, scope-checked gist → sources resolution (F3 drill-down).
+
+        Returns the exact source records named by the node's ``summary_of``
+        lineage, in lineage order. When a tenant scope is supplied, both the
+        node and every resolved source must match it strictly; otherwise the
+        lookup fails closed.
+        """
+
+        if not self._is_int_like(item_id):
+            return []
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            return []
+        if limit < 1:
+            return []
+        with self._lock:
+            node = self._lineage.get(int(item_id))
+            if node is None:
+                return []
+            scoped = tenant_id is not None
+            if scoped and not self._matches_filters(
+                node,
+                tenant_id=tenant_id,
+                client_id=client_id,
+                session_id=session_id,
+                instance_id=instance_id,
+                kinds=None,
+                strict_scope=True,
+            ):
+                return []
+            sources: List[MemoryItem] = []
+            for source_id in node.summary_of or []:
+                if source_id == node.id:
+                    continue
+                source = self._lineage.get(source_id)
+                if source is None:
+                    continue
+                if scoped and not self._matches_filters(
+                    source,
+                    tenant_id=tenant_id,
+                    client_id=client_id,
+                    session_id=session_id,
+                    instance_id=instance_id,
+                    kinds=None,
+                    strict_scope=True,
+                ):
+                    continue
+                sources.append(source)
+                if len(sources) >= limit:
+                    break
+            return sources
+
     def update_node(self, item_id: int, *, summary: str, embedding: np.ndarray) -> None:
         with self._lock:
             target = next((it for it in self._items if it.id == item_id), None)
             if target is None:
                 return
-            target.meta["summary"] = summary
+            meta = target.meta if target.meta is not None else {}
+            target.meta = meta
+            meta["summary"] = summary
+            # A regenerated derivation is rebuilt from current sources, so it
+            # is no longer stale and rebinds to their current digests (F2).
+            meta.pop("summary_stale", None)
+            if isinstance(meta.get("source_digests"), dict):
+                digests = {}
+                for source_id in target.summary_of or []:
+                    source = self._lineage.get(source_id)
+                    if source is not None:
+                        digests[str(source_id)] = _text_digest(source.text)
+                meta["source_digests"] = digests
             target.embedding = np.asarray(embedding, dtype=np.float32)
             target.timestamp = time.time()
             self._register_lineage(target)
