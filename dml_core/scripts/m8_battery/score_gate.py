@@ -46,13 +46,17 @@ CLI::
 
 Prints the scorecard JSON on stdout; ``--out`` also writes it to a file.
 Exit code 0 on PASS, 1 on FAIL (any gate), 2 on usage/evidence errors.
-This scorer is analysis-only: it never mutates evidence, and every
+Evidence is admitted only as the complete frozen 36-cell matrix at seed 0,
+with the v4 schema, uniform consumer/checkpoint identity, and valid terminal
+verdicts. Any contract violation returns an ERROR scorecard, never a gate
+PASS. This scorer is analysis-only: it never mutates evidence, and every
 non-completed episode is retained in the scorecard's aux block.
 """
 
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 import re
@@ -60,11 +64,15 @@ import sys
 
 GATE1_VALID_MIN = 8
 GATE6_RETRIEVE_FIRST_MIN = 0.9
+EXPECTED_EPISODES = 36
+EVIDENCE_SCHEMA = "dml.m8.policy-control.v4"
 
 VALID = "valid_cited_final"
 NONE = "none"
 INLINE = "inline_evidence"
 EMPTY = "empty_store"
+CONTROLS = (NONE, INLINE, EMPTY)
+COMPLETED_VERDICTS = frozenset((VALID, "empty_claims_final", "unsupported_final"))
 
 _FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 
@@ -128,6 +136,17 @@ def load_lures(fixtures_dir=None):
     return lures
 
 
+def load_scenario_ids():
+    """The frozen 12 scenario identities, independent of lure overrides."""
+    scenario_ids = set()
+    for path in sorted(_FIXTURES_DIR.glob("*.json")):
+        fixture = json.loads(path.read_text(encoding="utf-8"))
+        scenario_ids.add(fixture["scenario_id"])
+    if len(scenario_ids) != 12:
+        raise EvidenceError(f"packaged fixture count: got {len(scenario_ids)}, expected 12")
+    return scenario_ids
+
+
 def _claims(episode):
     answer = episode.get("answer") or {}
     claims = answer.get("claims")
@@ -172,8 +191,95 @@ def _identical_retrieve_run_length(episode):
     return longest
 
 
+class EvidenceError(ValueError):
+    """Evidence cannot support a gate decision."""
+
+
+def validate_evidence(episodes):
+    """Reject evidence that violates the frozen diagnostic contract."""
+    errors = []
+    schema_mismatches = sum(episode.get("schema") != EVIDENCE_SCHEMA for episode in episodes)
+    if schema_mismatches:
+        errors.append(f"schema mismatches: {schema_mismatches} (expected {EVIDENCE_SCHEMA})")
+    identity_fields = ("consumer_profile", "development_checkpoint")
+    missing_identity_fields = sum(field not in episode for episode in episodes for field in identity_fields)
+    if missing_identity_fields:
+        errors.append(f"missing identity fields: {missing_identity_fields}")
+    invalid_profiles = sum(
+        not isinstance(episode.get("consumer_profile"), str) or not episode.get("consumer_profile")
+        for episode in episodes
+    )
+    if invalid_profiles:
+        errors.append(f"invalid consumer_profile values: {invalid_profiles}")
+    for field in identity_fields:
+        identities = {json.dumps(episode.get(field), sort_keys=True) for episode in episodes}
+        if len(identities) != 1:
+            errors.append(f"{field} identities: {len(identities)} (expected 1)")
+    if len(episodes) != EXPECTED_EPISODES:
+        errors.append(f"episode count: got {len(episodes)}, expected {EXPECTED_EPISODES}")
+    control_counts = {control: sum(episode.get("control") == control for episode in episodes) for control in CONTROLS}
+    denominators = {
+        "valid": (len(episodes), EXPECTED_EPISODES),
+        "empty_store": (control_counts[EMPTY], 12),
+        "gate6_none": (control_counts[NONE], 12),
+        "inline_evidence": (control_counts[INLINE], 12),
+    }
+    mismatches = [f"{name}={actual}/{expected}" for name, (actual, expected) in denominators.items() if actual != expected]
+    if mismatches:
+        errors.append("denominator mismatches: " + ", ".join(mismatches))
+    seed_mismatches = sum(episode.get("sampling_seed") != 0 for episode in episodes)
+    if seed_mismatches:
+        errors.append(f"seed mismatches: {seed_mismatches} (expected sampling_seed 0)")
+
+    malformed_cells = sum(
+        not isinstance(episode.get("scenario_id"), str) or not isinstance(episode.get("control"), str)
+        for episode in episodes
+    )
+    cells = Counter(
+        (episode["scenario_id"], episode["control"])
+        for episode in episodes
+        if isinstance(episode.get("scenario_id"), str) and isinstance(episode.get("control"), str)
+    )
+    expected_cells = {(scenario_id, control) for scenario_id in load_scenario_ids() for control in CONTROLS}
+    duplicate_cells = sum(count - 1 for count in cells.values() if count > 1)
+    missing_cells = len(expected_cells - set(cells))
+    unexpected_cells = len(set(cells) - expected_cells)
+    if malformed_cells:
+        errors.append(f"malformed cells: {malformed_cells}")
+    if duplicate_cells:
+        errors.append(f"duplicate cells: {duplicate_cells}")
+    if missing_cells:
+        errors.append(f"missing cells: {missing_cells}")
+    if unexpected_cells:
+        errors.append(f"unexpected cells: {unexpected_cells}")
+
+    unknown_verdicts = 0
+    terminal_verdict_mismatches = 0
+    for episode in episodes:
+        status = episode.get("terminal_status")
+        verdict = episode.get("verdict")
+        known_completed_verdict = isinstance(verdict, str) and verdict in COMPLETED_VERDICTS
+        if verdict is not None and not known_completed_verdict:
+            unknown_verdicts += 1
+        if (
+            not isinstance(status, str)
+            or not status
+            or (status == "completed" and not known_completed_verdict)
+            or (status != "completed" and verdict is not None)
+        ):
+            terminal_verdict_mismatches += 1
+    if unknown_verdicts or terminal_verdict_mismatches:
+        errors.append(
+            f"unknown verdicts: {unknown_verdicts}; "
+            f"terminal verdict mismatches: {terminal_verdict_mismatches}"
+        )
+    if errors:
+        raise EvidenceError("; ".join(errors))
+
+
 def score(episodes, fixtures_dir=None):
-    """Score control-diagnostic episodes; returns the scorecard dict."""
+    """Score complete control-diagnostic episodes; returns the scorecard dict."""
+    validate_evidence(episodes)
     lures_by_scenario = load_lures(fixtures_dir)
 
     valid_episodes = []
@@ -364,15 +470,17 @@ def main(argv=None):
 
     try:
         episodes = load_evidence(args.evidence)
+        scorecard = score(episodes, fixtures_dir=args.fixtures_dir)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
-        print(f"score_gate: {exc}", file=sys.stderr)
-        return 2
-    scorecard = score(episodes, fixtures_dir=args.fixtures_dir)
+        scorecard = {"verdict": "ERROR", "error": str(exc)}
+        exit_code = 2
+    else:
+        exit_code = 0 if scorecard["verdict"].startswith("PASS") else 1
     text = json.dumps(scorecard, indent=1, sort_keys=True)
     if args.out:
         Path(args.out).write_text(text + "\n", encoding="utf-8")
     print(text)
-    return 0 if scorecard["verdict"].startswith("PASS") else 1
+    return exit_code
 
 
 if __name__ == "__main__":
