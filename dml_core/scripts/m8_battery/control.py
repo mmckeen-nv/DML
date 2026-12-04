@@ -414,6 +414,23 @@ DEVELOPMENT_X86_RUNTIME = {
     "capability": (12, 0),
 }
 
+# Second declared identity for the same x86 bench after its GPU was swapped
+# (observed 2026-12-04: RTX PRO 5000 72GB replaced by the 6000 Max-Q; driver
+# and capability unchanged). Same admission semantics: defaulted off, selected
+# only by an explicit DML_DEV_RUNTIME=<label>, recorded in every episode.
+DEVELOPMENT_X86_RUNTIME_20261204 = {
+    "label": "development-x86-20261204",
+    "platform_machine": "x86_64",
+    "driver": "595.99.02",
+    "device_name": "NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition",
+    "capability": (12, 0),
+}
+
+_DEVELOPMENT_X86_RUNTIMES = {
+    runtime["label"]: runtime
+    for runtime in (DEVELOPMENT_X86_RUNTIME, DEVELOPMENT_X86_RUNTIME_20261204)
+}
+
 
 def dev_x86_consumer_factory(snapshot, development_checkpoint=None, profile=LLAMA3_SFT_V3_CONSUMER_PROFILE):
     """Development-only consumer for the x86 runtime (192.168.50.133).
@@ -430,21 +447,26 @@ def dev_x86_consumer_factory(snapshot, development_checkpoint=None, profile=LLAM
     """
     import os
 
-    if os.environ.get("DML_DEV_RUNTIME") != DEVELOPMENT_X86_RUNTIME["label"]:
-        raise RuntimeError("development x86 consumer requires DML_DEV_RUNTIME=" + DEVELOPMENT_X86_RUNTIME["label"])
+    label = os.environ.get("DML_DEV_RUNTIME")
+    identity = _DEVELOPMENT_X86_RUNTIMES.get(label)
+    if identity is None:
+        raise RuntimeError(
+            "development x86 consumer requires DML_DEV_RUNTIME=development-x86-20261102"
+            " or DML_DEV_RUNTIME=development-x86-20261204 (declared development runtimes)"
+        )
     if profile == QWEN3_SFT_V1_CONSUMER_PROFILE:
         from daystrom_dml.services.qwen3_sft_v1_action_input import LocalQwen3SFTV1ActionInputConsumer
 
         return LocalQwen3SFTV1ActionInputConsumer(
             snapshot,
-            development_runtime=dict(DEVELOPMENT_X86_RUNTIME),
+            development_runtime=dict(identity),
             development_checkpoint=development_checkpoint,
         )
     from daystrom_dml.services.llama3_sft_v3_action_input import LocalLlama3SFTV3ActionInputConsumer
 
     return LocalLlama3SFTV3ActionInputConsumer(
         snapshot,
-        development_runtime=dict(DEVELOPMENT_X86_RUNTIME),
+        development_runtime=dict(identity),
         development_checkpoint=development_checkpoint,
     )
 
