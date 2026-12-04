@@ -172,6 +172,44 @@ evaluator.print_scoreboard()
 evaluator.save_results()
 ```
 
+The default mode is a **simulation** (results are labeled `mode="simulation"`
+and are not transfer evidence). For a real persisted store, pass `store_dir`
+(the evaluator owns and closes the adapter) or a caller-owned `adapter`:
+
+```python
+evaluator = AgenticEvaluator(store_dir="/tmp/dml-eval-store")
+result = evaluator.evaluate(task)  # real writes, real retrieve_context reads,
+                                   # real token counts, terminal outcome persisted
+evaluator.close()  # persists the store; a fresh adapter can reopen it
+```
+
+## Integration APIs (M11)
+
+### Router decision API: `PolicyRouter.route(task_text, phase, ...)`
+
+Returns a JSON-safe decision record with the applied profile
+(`similarity_threshold`, `top_k`, `token_budget`, `allowed_kinds`, ...)
+and appends it to `router.decision_log`. Task type resolves from an explicit
+`task_type`, `meta["tools"]`, then keyword signals in `task_text`; tasks with
+no signal use the explicit generic agent profile (`other`) instead of silently
+degrading to chat. A disabled router still returns/logs a record with
+`applied=False`.
+
+Budgets are enforceable: `router.apply_budget(text, decision)` (or the
+module-level `enforce_token_budget(text, budget)`) truncates context text to
+the decision's token budget and returns a declared counter (`budget`,
+`original_tokens`, `returned_tokens`, `truncated`, `dropped_tokens`,
+`token_counts_estimated`).
+
+### RAG drill-down: `MultiRAGStore.drill_down(query, scope, reason)`
+
+Given a low-fidelity or missing lattice result, `drill_down` routes the query
+to the RAG backends in order and returns a structured report: `backend_used`,
+`records`, `cost` (embedding/backend calls, estimated tokens, latency),
+`failover_reason`, per-backend `backend_reports`, and a `degraded` flag.
+Unavailable backends (including ones that fail mid-call) are reported and
+marked unavailable — never raised.
+
 ## Troubleshooting
 
 ### Router Not Applying Settings
@@ -203,7 +241,7 @@ evaluator.save_results()
 
 - Agentic mode requires structured metadata for full functionality
 - Router decisions are deterministic but may not cover all edge cases
-- Evaluation harness is a simulation - integrate with real agent for production
+- Evaluation harness simulation mode is not transfer evidence - use `store_dir`/real-store mode for store-backed runs
 - Promotion pipeline uses in-memory stores - not persisted between sessions
 
 ## Next Steps

@@ -417,6 +417,90 @@ class MultiRAGStore:
         reports = self.report_all(prompt, top_k=top_k)
         return reports[0] if reports else None
 
+    def drill_down(
+        self,
+        query: str,
+        scope: Optional[Dict[str, Any]] = None,
+        reason: str = "low_fidelity",
+        *,
+        top_k: int = 4,
+    ) -> Dict[str, Any]:
+        """Retrieve archive detail after a degraded lattice result.
+
+        Backends are tried in order and the first result becomes the failover
+        source. The report is safe to include in a retrieval report.
+        """
+        started = time.perf_counter()
+        with self._lock:
+            backends = list(self._backends)
+        backend_reports = [
+            {
+                "id": backend["id"],
+                "available": False,
+                "records": 0,
+                "error": backend.get("error"),
+            }
+            for backend in backends
+            if not backend["available"]
+        ]
+        available_backends = [backend for backend in backends if backend["available"]]
+        records: List[Dict[str, Any]] = []
+        backend_used: Optional[str] = None
+        backend_calls = 0
+        embedding_calls = 0
+        query_embedding = np.asarray([], dtype=np.float32)
+        if available_backends:
+            query_embedding = np.asarray(self.embedder.embed(query), dtype=np.float32)
+            embedding_calls = 1
+        for backend in available_backends:
+            backend_calls += 1
+            try:
+                matches = backend["backend"].retrieve(query_embedding, top_k=top_k)
+            except Exception as exc:
+                with self._lock:
+                    backend["available"] = False
+                    backend["error"] = str(exc)
+                backend_reports.append(
+                    {
+                        "id": backend["id"],
+                        "available": False,
+                        "records": 0,
+                        "error": str(exc),
+                    }
+                )
+                continue
+            backend_reports.append(
+                {
+                    "id": backend["id"],
+                    "available": True,
+                    "records": len(matches),
+                    "error": None,
+                }
+            )
+            if matches:
+                records = matches
+                backend_used = backend["id"]
+                break
+        record_tokens = sum(int(record.get("tokens") or utils.estimate_tokens(record.get("text", ""))) for record in records)
+        return {
+            "query": query,
+            "scope": copy.deepcopy(scope or {}),
+            "failover_reason": reason,
+            "backend_used": backend_used,
+            "records": records,
+            "cost": {
+                "embedding_calls": embedding_calls,
+                "embedding_tokens": utils.estimate_tokens(query) if embedding_calls else 0,
+                "backend_calls": backend_calls,
+                "record_tokens": record_tokens,
+                "latency_ms": int((time.perf_counter() - started) * 1000.0),
+                "token_counts_estimated": True,
+            },
+            "backend_reports": backend_reports,
+            "degraded": backend_used is None,
+            "error": None if backend_used else ("no_matching_records" if available_backends else "no_available_backend"),
+        }
+
     def catalog_summary(self) -> Dict[str, Any]:
         documents: List[Dict[str, Any]] = []
         total_tokens = 0
