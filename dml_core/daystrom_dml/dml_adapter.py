@@ -2140,13 +2140,42 @@ class DMLAdapter:
         }
 
     @_serialized_mutation
-    def _run_aging(self) -> None:
+    def _run_aging(self, now: Optional[float] = None) -> None:
+        """One aging pass, optionally at an injected effective time.
+
+        ``now`` lets the differentiator gate and tests age the lattice by weeks
+        in milliseconds without wall-clock; it is threaded to ``decay_step`` so
+        the maintenance bucket still attributes any abstraction summarization to
+        maintenance (never to the write path). Omitted, the pass uses real time.
+        """
         self._maintenance_active = True
         try:
-            self.store.decay_step()
+            self.store.decay_step(now=now)
         finally:
             self._maintenance_active = False
         self._persist_dml_state()
+
+    @outside_production_profile
+    def run_aging(self, now: Optional[float] = None) -> None:
+        """Public clock-injectable aging pass (F8): age the lattice to ``now``.
+
+        Deterministic long-horizon workloads inject a simulated timestamp here so
+        decay/abstraction still runs through the maintenance metering path.
+        """
+        self._run_aging(now=now)
+
+    @outside_production_profile
+    def maintenance_cost(self) -> Optional[int]:
+        """Resolve the metered maintenance summarizer cost for ``build_terminal``.
+
+        Returns the exact input+output token total when every maintenance call
+        reported usage, or ``None`` when any call left usage unknown — the same
+        convention as the retrieval report's maintenance stage (F8). It is never
+        fabricated as zero.
+        """
+        counters = self._cost_ledger["maintenance"]
+        known = counters["known_input_tokens"] + counters["known_output_tokens"]
+        return known_or_unknown(known, counters["unknown_usage_calls"])
 
     @outside_production_profile
     def run_maintenance(self, sample_ratio: float = 0.1) -> None:
@@ -2904,49 +2933,57 @@ class DMLAdapter:
             query_embedding = self._embed_query(prompt)
         scoped = any(value is not None for value in request.scope)
 
-        # F7: the router's similarity threshold is applied per-request. The
-        # retrieval runs under the store write lock, so temporarily binding
-        # the store threshold cannot race another reader/writer.
+        # F7: the router's similarity threshold is applied per-request and passed
+        # through as a per-call override. The store attribute is never mutated,
+        # so concurrent requests with different router profiles cannot race.
         threshold_override = overrides.get("similarity_threshold") if overrides else None
-        original_threshold = self.store.similarity_threshold
         if threshold_override is not None:
-            self.store.similarity_threshold = float(max(-1.0, min(1.0, threshold_override)))
-        try:
-            if scoped:
-                items = select_scoped_context(
-                    retrieve_filtered=self.store.retrieve_filtered,
-                    recent_candidates=self.store.items,
-                    query_embedding=query_embedding,
-                    request=request,
-                )
-            else:
-                items = self._retrieve_items(
-                    prompt,
-                    final_top_k,
-                    phase=request.phase,
+            threshold_override = float(max(-1.0, min(1.0, threshold_override)))
+
+        # F1: promotion gating runs *before* top-k truncation. When a promotion
+        # pipeline governs retrieval, over-fetch every above-threshold candidate
+        # (bounded by store capacity and the similarity floor), drop the gated
+        # records, then truncate — so a gated scratch record can never consume a
+        # slot an eligible verified record should fill.
+        gate_active = getattr(self, "agentic_promotion", None) is not None
+        if scoped:
+            items = select_scoped_context(
+                retrieve_filtered=self.store.retrieve_filtered,
+                recent_candidates=self.store.items,
+                query_embedding=query_embedding,
+                request=request,
+                similarity_threshold=threshold_override,
+                overfetch=gate_active,
+            )
+        else:
+            items = self._retrieve_items(
+                prompt,
+                final_top_k,
+                phase=request.phase,
+                kinds=list(request.kinds) if request.kinds is not None else None,
+                include_quarantined=include_quarantined,
+                similarity_threshold=threshold_override,
+                overfetch=gate_active,
+            )
+            if not items:
+                items = self._recent_context_items(
+                    tenant_id=None,
+                    client_id=None,
+                    session_id=None,
+                    instance_id=None,
                     kinds=list(request.kinds) if request.kinds is not None else None,
+                    phase=phase_enum,
+                    top_k=final_top_k,
                     include_quarantined=include_quarantined,
+                    as_of=effective_time,
                 )
-                if not items:
-                    items = self._recent_context_items(
-                        tenant_id=None,
-                        client_id=None,
-                        session_id=None,
-                        instance_id=None,
-                        kinds=list(request.kinds) if request.kinds is not None else None,
-                        phase=phase_enum,
-                        top_k=final_top_k,
-                        include_quarantined=include_quarantined,
-                        as_of=effective_time,
-                    )
-        finally:
-            self.store.similarity_threshold = original_threshold
 
         # F1: promotion-state gating. Unverified scratch and failed-outcome
         # entries are excluded by default; include_scratch/include_failed are
-        # operator-inspection opt-ins.
+        # operator-inspection opt-ins. Gating precedes truncation, so removed
+        # records never starve an eligible lower-ranked candidate.
         gated_ids: List[str] = []
-        if getattr(self, "agentic_promotion", None) is not None:
+        if gate_active:
             gated: List[MemoryItem] = []
             for item in items:
                 if self._promotion_gate(
@@ -2956,6 +2993,7 @@ class DMLAdapter:
                 else:
                     gated_ids.append(str(item.id))
             items = gated
+            items = items[:final_top_k]
 
         # F5: degraded lattice results fail over to the RAG archive, but only
         # when a multi_rag store is actually configured (fail-closed default).
@@ -3399,8 +3437,12 @@ class DMLAdapter:
             as_of=effective_time,
             include_quarantined=include_quarantined,
         )
+        # F2: the recent-fallback candidate set applies the same stale-summary
+        # filter as the semantic paths, so a corrected source's stale gist can
+        # never surface through the store.items()-based recent path.
+        candidates = self.store.servable_items()
         return recent_context_items(
-            self.store.items(), request=request, require_unscoped=require_unscoped,
+            candidates, request=request, require_unscoped=require_unscoped,
         )
 
     def _format_ltm_entries(self, items: List[MemoryStore.MemoryItem]) -> str:
@@ -3572,21 +3614,40 @@ class DMLAdapter:
         phase: Optional[str] = None,
         kinds: Optional[List[str]] = None,
         include_quarantined: bool = False,
+        similarity_threshold: Optional[float] = None,
+        overfetch: bool = False,
     ) -> List[MemoryStore.MemoryItem]:
-        """Retrieve items with phase-aware filtering."""
+        """Retrieve items with phase-aware filtering.
+
+        ``similarity_threshold`` is passed through to the store as a per-call
+        override (never mutating the store attribute), so concurrent requests
+        with different router profiles cannot race. When ``overfetch`` is true
+        the semantic/literal reads return every above-threshold candidate
+        (bounded by store capacity and the similarity floor) so the caller can
+        apply promotion gating *before* top-k truncation and re-fill gated slots.
+        """
         self._require_legacy_retrieval()
         limit = self._resolve_dml_top_k(top_k)
+        fetch_limit: Optional[int] = limit
+        if overfetch:
+            fetch_limit = None
         prompt_embedding = self._embed_query(prompt)
-        semantic_items = self.store.retrieve(prompt_embedding, top_k=limit)
+        semantic_items = self.store.retrieve(
+            prompt_embedding, top_k=fetch_limit, similarity_threshold=similarity_threshold
+        )
         literal_items: List[MemoryStore.MemoryItem] = []
         with contextlib.suppress(Exception):
+            # F2: the literal candidate set applies the same stale-summary
+            # filter as the semantic path, so a corrected source's stale gist
+            # can never surface through a literal match.
+            literal_source = self.store.servable_items()
             literal_items = [
                 result.item
                 for result in self.literal_retriever.retrieve(
                     prompt,
-                    self.store.items(),
+                    literal_source,
                     prompt_embedding,
-                    top_k=limit,
+                    top_k=fetch_limit,
                 )
                 if result.literal_score > 0.0
             ]
@@ -3602,7 +3663,7 @@ class DMLAdapter:
                 continue
             seen_ids.add(item_id)
             items.append(item)
-            if len(items) >= limit:
+            if not overfetch and len(items) >= limit:
                 break
         items = self._filter_retrievable_items(items, include_quarantined=include_quarantined)
 

@@ -223,7 +223,11 @@ class MemoryStore:
             return item, False
 
     def retrieve(
-        self, query_embedding: np.ndarray, top_k: Optional[int] = 6
+        self,
+        query_embedding: np.ndarray,
+        top_k: Optional[int] = 6,
+        *,
+        similarity_threshold: Optional[float] = None,
     ) -> List[MemoryItem]:
         with self._lock:
             now = time.time()
@@ -239,7 +243,10 @@ class MemoryStore:
             scores, similarities = self._score_candidates(
                 candidates, query_vec, now, key_matrix=key_matrix
             )
-            return self._select_top_items(candidates, query_vec, top_k, now, scores, similarities)
+            return self._select_top_items(
+                candidates, query_vec, top_k, now, scores, similarities,
+                similarity_threshold=similarity_threshold,
+            )
 
     def retrieve_filtered(
         self,
@@ -254,8 +261,14 @@ class MemoryStore:
         strict_scope: bool = False,
         as_of: Optional[float] = None,
         eligible: Optional[Callable[[MemoryItem], bool]] = None,
+        similarity_threshold: Optional[float] = None,
     ) -> List[MemoryItem]:
-        """Retrieve memories scoped by tenant/client/session/instance/kind."""
+        """Retrieve memories scoped by tenant/client/session/instance/kind.
+
+        ``similarity_threshold`` overrides the store's default for this call only;
+        it is applied inside the lock and never mutates the store attribute, so
+        concurrent per-request thresholds cannot race (F7).
+        """
 
         with self._lock:
             query_vec = np.asarray(query_embedding, dtype=np.float32)
@@ -293,7 +306,8 @@ class MemoryStore:
                 matrix = None
             scores, similarities = self._score_candidates(candidates, query_vec, now, key_matrix=matrix)
             return self._select_top_items(
-                candidates, query_vec, top_k, now, scores, similarities
+                candidates, query_vec, top_k, now, scores, similarities,
+                similarity_threshold=similarity_threshold,
             )
 
     def retrieve_filtered_for_catalog(
@@ -362,6 +376,17 @@ class MemoryStore:
     def items(self) -> Sequence[MemoryItem]:
         with self._lock:
             return list(self._items)
+
+    def servable_items(self) -> List[MemoryItem]:
+        """Active items that pass the stale-derived-summary filter (F2).
+
+        The semantic retrieval paths apply ``_derived_summary_stale``
+        internally, so callers that scan ``items()`` directly (the literal
+        retriever and recent-context fallback) must opt in here to avoid
+        surfacing a corrected source's stale gist.
+        """
+        with self._lock:
+            return [item for item in self._items if not self._derived_summary_stale(item)]
 
     def find_filtered_by_handles(
         self,
@@ -889,12 +914,18 @@ class MemoryStore:
             similarity = utils.cosine_similarity(item.embedding, query_embedding)
         age = utils.age_in_hours(item.timestamp, now)
         recency = 1.0 / (1.0 + age)
+        # F3 (bounded): the abstraction-level bonus is scaled by the positive
+        # similarity so a weak-similarity gist can never outrank a semantically
+        # strong current record purely on level. At similarity 1.0 the bonus is
+        # unchanged (load-bearing for gist-first ties), and it vanishes as
+        # similarity shrinks to zero.
+        similarity_factor = max(0.0, min(1.0, float(similarity)))
         return (
             similarity
             + self.eta * recency
             + self.gamma * item.salience
             + self.kappa * item.fidelity
-            + self.level_weight * item.level
+            + self.level_weight * item.level * similarity_factor
         )
 
     def _enforce_capacity(self) -> None:
@@ -1132,12 +1163,13 @@ class MemoryStore:
         salience = np.array([item.salience for item in items], dtype=np.float32)
         fidelity = np.array([item.fidelity for item in items], dtype=np.float32)
         levels = np.array([item.level for item in items], dtype=np.float32)
+        similarity_factor = np.clip(similarities, 0.0, 1.0)
         scores = (
             similarities
             + self.eta * recency
             + self.gamma * salience
             + self.kappa * fidelity
-            + self.level_weight * levels
+            + self.level_weight * levels * similarity_factor
         )
         if self.enable_quality_on_retrieval:
             for item, similarity in zip(items, similarities):
@@ -1152,6 +1184,7 @@ class MemoryStore:
         now: float,
         scores: Optional[np.ndarray] = None,
         similarities: Optional[np.ndarray] = None,
+        similarity_threshold: Optional[float] = None,
     ) -> List[MemoryItem]:
         """Rank candidates and return the highest scoring items above the similarity floor."""
 
@@ -1161,7 +1194,12 @@ class MemoryStore:
         if scores is None or similarities is None:
             scores, similarities = self._score_candidates(candidates, query_vec, now)
 
-        mask = similarities >= self.similarity_threshold
+        threshold = (
+            self.similarity_threshold
+            if similarity_threshold is None
+            else float(max(-1.0, min(1.0, similarity_threshold)))
+        )
+        mask = similarities >= threshold
         if not bool(np.any(mask)):
             return []
 

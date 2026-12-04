@@ -938,11 +938,14 @@ def validate_terminal(terminal):
     elif terminal["status"] == "completed":
         raise AgentEpisodeError("Completed execution requires a final answer")
     _digest(terminal["evidence_digest"])
-    for name in ("known_input_tokens", "known_output_tokens", "maintenance_tokens",
+    for name in ("known_input_tokens", "known_output_tokens",
                  "unknown_input_calls", "unknown_output_calls"):
         _integer(terminal[name])
-    if terminal["maintenance_tokens"] != 0:
-        raise AgentEpisodeError("This runner performs no model maintenance")
+    if terminal["maintenance_tokens"] is not None:
+        # F8: maintenance cost is either an exact non-negative metered total or
+        # None when any maintenance call's usage went unmeasured. It is never
+        # fabricated as zero.
+        _integer(terminal["maintenance_tokens"])
     for side in ("input", "output"):
         total = terminal[f"{side}_tokens"]
         unknown = terminal[f"unknown_{side}_calls"]
