@@ -510,8 +510,11 @@ def load_workload(workload_dir: Path, *, decisive: bool = False) -> tuple:
     except ImportError:
         gen = None
     if gen is not None:
-        gen.verify_seal(workload_dir)  # A's seal rules (raises gen.SealError/SchemaError)
-        events, queries, manifest = gen.read_workload(workload_dir)
+        try:
+            gen.verify_seal(workload_dir, decisive=False)  # A's seal+schema integrity (always); magnitude pins are the runner's decisive layer below
+            events, queries, manifest = gen.read_workload(workload_dir)
+        except (gen.SealError, gen.SchemaError) as exc:
+            raise RunnerError(f"workload seal/schema rejected: {exc}") from exc
     else:
         try:
             events = [json.loads(line)

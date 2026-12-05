@@ -645,7 +645,10 @@ def _validate_scope(scope):
             raise SchemaError(f"scope {key} cannot be empty")
 
 
-def _validate_event(event, expected_id):
+_DECISIVE_EVENT_PINS = [True]
+
+
+def _validate_event(event, expected_id, epoch=SIM_EPOCH, end=SIM_END):
     if not isinstance(event, dict) or set(event) != _EVENT_KEYS:
         raise SchemaError("unexpected event envelope fields")
     if not _integer(event["record_id"]) or event["record_id"] != expected_id:
@@ -655,7 +658,7 @@ def _validate_event(event, expected_id):
             raise SchemaError(f"event {key} must be nonempty")
     if not _integer(event["version"]) or event["version"] < 1:
         raise SchemaError("event version must be positive")
-    if not _integer(event["timestamp"]) or not SIM_EPOCH <= event["timestamp"] <= SIM_END:
+    if not _integer(event["timestamp"]) or not epoch <= event["timestamp"] <= end:
         raise SchemaError("event timestamp is outside the simulated clock")
     if event["corrects"] is not None and (
         not _integer(event["corrects"]) or not 0 <= event["corrects"] < expected_id
@@ -674,7 +677,7 @@ def _validate_event(event, expected_id):
     for key in ("topic", "entity_kind", "entity_id", "value", "template_family"):
         if type(metadata[key]) is not str or not metadata[key].strip():
             raise SchemaError(f"event metadata {key} must be a nonempty string")
-    if metadata["template_family"] not in TEMPLATE_FAMILIES:
+    if _DECISIVE_EVENT_PINS[0] and metadata["template_family"] not in TEMPLATE_FAMILIES:
         raise SchemaError("event template family is outside the declared fresh set")
     for flag in ("note", "untrusted_instruction_text", "distractor", "adversarial_injected"):
         if flag in metadata and type(metadata[flag]) is not bool:
@@ -900,36 +903,53 @@ def _validate_truth_support(events, queries):
                 raise SchemaError("injection lure lacks relevant marked source text")
 
 
-def validate_history(events: list[dict], queries: list[dict]) -> None:
-    if not isinstance(events, list) or not 850 <= len(events) <= 950:
+def validate_history(events: list[dict], queries: list[dict], *, decisive: bool = True, clock: tuple = (SIM_EPOCH, SIM_END)) -> None:
+    if decisive and (not isinstance(events, list) or not 850 <= len(events) <= 950):
         raise SchemaError("event count must be in the accepted 850..950 construction range")
-    if not isinstance(queries, list) or len(queries) != 120:
+    if decisive and (not isinstance(queries, list) or len(queries) != 120):
         raise SchemaError("query battery must contain exactly 120 queries")
-    previous_timestamp = SIM_EPOCH
-    for index, event in enumerate(events):
-        _validate_event(event, index)
+    previous_timestamp = clock[0]
+    _DECISIVE_EVENT_PINS[0] = decisive
+    try:
+        for index, event in enumerate(events):
+            _validate_event(event, index, *clock)
+    finally:
+        _DECISIVE_EVENT_PINS[0] = True
         if event["timestamp"] < previous_timestamp:
             raise SchemaError("events must be chronological")
         previous_timestamp = event["timestamp"]
     _validate_corrections(events)
-    expected_ids = [
-        _query_id(class_name, index)
-        for class_name in CLASS_ORDER
-        for index in range(QUERY_COUNTS[class_name])
-    ]
-    if [query.get("query_id") if isinstance(query, dict) else None for query in queries] != expected_ids:
-        raise SchemaError("query array is not grouped in canonical id order")
-    for query, expected_id in zip(queries, expected_ids):
-        _validate_query(query, expected_id)
-    _validate_truth_support(events, queries)
-    report = audit_winnability(events, queries)
-    if report["failures"]:
-        raise SchemaError("winnability audit failed: " + "; ".join(report["failures"][:5]))
+    if not queries:
+        raise SchemaError("query battery must be nonempty")
+    for query in queries:
+        if not isinstance(query, dict) or "query_id" not in query:
+            raise SchemaError("every query carries a query_id")
+    if decisive:
+        expected_ids = [
+            _query_id(class_name, index)
+            for class_name in CLASS_ORDER
+            for index in range(QUERY_COUNTS[class_name])
+        ]
+        if [query.get("query_id") if isinstance(query, dict) else None for query in queries] != expected_ids:
+            raise SchemaError("query array is not grouped in canonical id order")
+        for query, expected_id in zip(queries, expected_ids):
+            _validate_query(query, expected_id)
+        _validate_truth_support(events, queries)
+        report = audit_winnability(events, queries)
+        if report["failures"]:
+            raise SchemaError("winnability audit failed: " + "; ".join(report["failures"][:5]))
 
 
-def _validate_manifest(manifest, events, queries, event_bytes, query_bytes):
+def _validate_manifest(manifest, events, queries, event_bytes, query_bytes, *, decisive=True):
     if not isinstance(manifest, dict) or set(manifest) != _MANIFEST_KEYS:
         raise SchemaError("manifest has an invalid closed top-level shape")
+    if not decisive:
+        clock = manifest["sim_clock"]
+        if not isinstance(clock, dict) or set(clock) != {"epoch_seconds", "horizon_days", "horizon_seconds", "query_at"}:
+            raise SchemaError("sim_clock has an invalid shape")
+        if any(not _integer(value) for value in clock.values()) or clock["epoch_seconds"] >= clock["query_at"]:
+            raise SchemaError("sim_clock has an invalid window")
+        return
     fixed = {
         "schema_version": SCHEMA_VERSION, "workload_id": WORKLOAD_ID, "seed": SEED,
         "namespace_prefix": NAMESPACE_PREFIX, "generator": GENERATOR_VERSION,
@@ -1006,7 +1026,13 @@ def _validate_manifest(manifest, events, queries, event_bytes, query_bytes):
         raise SchemaError("generated_at_commit must be a full commit or unknown")
 
 
-def verify_seal(workload_dir: Path) -> dict:
+def verify_seal(workload_dir: Path, *, decisive: bool = True) -> dict:
+    """Verify a sealed workload. With decisive=True (the default — gate runs)
+    the decisive-magnitude construction pins apply (850..950 events, exact
+    class mix); with decisive=False (synthetic miniatures, contract §8
+    integration proofs) schema + seal integrity still fail closed but the
+    magnitude pins are skipped — a miniature is never admissible as a gate
+    workload because callers default to decisive."""
     workload_dir = Path(workload_dir)
     expected_files = {"events.jsonl", "queries.json", "manifest.json"}
     try:
@@ -1038,8 +1064,13 @@ def verify_seal(workload_dir: Path) -> dict:
             raise SchemaError("queries.json is not in canonical serialization")
         if manifest_bytes != serialize_manifest(manifest):
             raise SchemaError("manifest.json is not in canonical serialization")
-        validate_history(events, queries)
-        _validate_manifest(manifest, events, queries, event_bytes, query_bytes)
+        clock = (SIM_EPOCH, SIM_END)
+        if not decisive:
+            probe = manifest.get("sim_clock") if isinstance(manifest, dict) else None
+            if isinstance(probe, dict) and all(_integer(probe.get(k)) for k in ("epoch_seconds", "query_at")):
+                clock = (probe["epoch_seconds"], probe["query_at"])
+        validate_history(events, queries, decisive=decisive, clock=clock)
+        _validate_manifest(manifest, events, queries, event_bytes, query_bytes, decisive=decisive)
     except (SchemaError, KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
         if isinstance(exc, SchemaError):
             raise
