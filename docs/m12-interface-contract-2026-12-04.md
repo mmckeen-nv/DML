@@ -122,7 +122,7 @@ The `queries.json` list order and `query_counts` are fixed:
 | order | class | code | count | query-id suffixes | statistical weight |
 |---:|---|---|---:|---|---:|
 | 0 | `current_state` | `cs` | 42 | `longhaul3_cs_000` … `longhaul3_cs_041` | `42/120` |
-| 1 | `cold_gist` | `cg` | 60 | `longhaul3_cg_000` … `longhaul3_cg_059` | `60/120` |
+| 1 | `cold_gist` | `cg` | 60 | `longhaul3_cg_000` … `longhaul3_cg_059` | `42/120` |
 | 2 | `detail_drilldown` | `dd` | 18 | `longhaul3_dd_000` … `longhaul3_dd_017` | `18/120` |
 | 3 | `conflict_preservation` | `cp` | 12 | `longhaul3_cp_000` … `longhaul3_cp_011` | `12/120` |
 | 4 | `cookbook_transfer` | `ct` | 6 | `longhaul3_ct_000` … `longhaul3_ct_005` | `6/120` |
@@ -449,7 +449,7 @@ Key invariants:
 
 ### 7.2 Derived decision artifacts
 
-- `statistics.json` records class order, weights `[42/120,60/120,18/120,12/120,6/120]`, per-class wins/losses/ties, all raw valid counts, `alpha=0.05`, `boundary_rule="wilks_plus_inflation"`, and the complete `paired_trinomial_inference` result. It also records both 120-query read-token sums and their ratio, or `None` with the unknown/missing row ids.
+- `statistics.json` records class order, weights `[42/120,42/120,18/120,12/120,6/120]`, per-class wins/losses/ties, all raw valid counts, `alpha=0.05`, `boundary_rule="wilks_plus_inflation"`, and the complete `paired_trinomial_inference` result. It also records both 120-query read-token sums and their ratio, or `None` with the unknown/missing row ids.
 - `economics.json` contains every named lifecycle snapshot/delta, RAG architectural zeroes, policy-read totals by arm, unknown components, and the Clause-5 totals/ratio only when fully known. Unmeasured embedding/storage/compute/startup fields are explicit `None` with reasons.
 - `scorecard.json` contains one object for each charter Clause 1–4 with its threshold, observed values, `pass`, and failure ids; Clause 5 has `reported: true` and no pass/fail. Overall is `PASS` only when evidence admission succeeds and Clauses 1–4 all pass; malformed evidence is `ERROR`, and any other unmet required clause is `FAIL`.
 - `summary.json` contains per-class/per-arm valid and abstention counts, floors, parity checks, cost summaries, and references to the detailed artifacts. `failures.jsonl` indexes every non-valid pair and every injection/citation/loop/supersession/usage/harness failure without deleting the underlying rows.
