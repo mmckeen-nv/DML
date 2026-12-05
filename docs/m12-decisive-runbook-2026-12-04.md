@@ -1,0 +1,53 @@
+# M12 decisive runbook — the one-shot integration gate (2026-12-04)
+
+**Binding rule: the decisive run executes ONCE against the sealed longhaul3 workload. No retries against the same set; a failed or truncated attempt is retained evidence, not a re-run license. (A harness-side infrastructure failure — container never started, mount missing, zero episodes executed — is not an attempt; a run that produced episode evidence IS an attempt.)**
+
+Reconciliation state: builders A+B merged at `8f6aa3b`; seam conformance audited by the director (93 M12 + 38 M11 regression tests green); workload digest unchanged by the seam repairs: `d2f9f23bab25f4b77fd65a61f927e84582bca15c2e8f0e330088469c021094fc` (event_stream `ccbaa745cc522c…`).
+
+## NO-GO prerequisites (all must hold before launch)
+
+1. The v5 candidate snapshot verifies: `/home/test/dml-debug/m10-candidate-v5-20261113/snapshot` — adapter sha256 `af23908a92d6b9169ae339fedbcd4573bf83b56ff87c3be57edc50336ae5408c`, config `d3960dc0967859183326fd107dbaae406fe165d461963d7fb97d0ee7e7a779a4`, manifest `f537d4d04c94c522…`.
+2. Admission both-ways: qualified path REJECTS the candidate; dev path with `DML_DEV_RUNTIME=development-x86-20261204` + `--development-checkpoint` ADMITS (label `development-m10-candidate-v5-20261113`, per the checkpoint-admission note in the runner).
+3. Control regression: the same adapter + amendment on the frozen 36-cell diagnostic scores **PASS 6/6** under the canonical scorer (`python -m scripts.m8_battery.score_gate --evidence <control.jsonl>`). Fresh control evidence is gathered in this runbook (step 4) on the CURRENT hardware (development-x86-20261204).
+4. `vllm-small` running; GPU budget: vllm-small ~30GB + policy ~32GB peak < 65GB.
+5. No other DML containers running.
+
+## Execution sequence (station 192.168.50.133, user test)
+
+1. **rsync** the Mac repo to `/home/test/DML-m8-neutral-smoke` (`rsync -az --delete` with the sshpass pattern); verify `dml_core/scripts/m12_longhaul/{generate,runner,score_gate}.py` exist and HEAD matches the Mac.
+2. **Generate + seal-verify the workload**: `cd /home/test/DML-m8-neutral-smoke && PYTHONPATH=dml_core DML_SKIP_VENV_REEXEC=1 /home/test/dml-venv/bin/python -m scripts.m12_longhaul.generate --out /home/test/dml-debug/m12-workload-longhaul3` then `--verify`; `set_digest` MUST equal `d2f9f23bab25f4b7…094fc`. MISMATCH = STOP (never edit the workload).
+3. **Freeze artifacts**: write `leakage-report.json` + `winnability-report.json` (the A-side audit legs) into `/home/test/dml-debug/m12-gate-v5-20261204/` with pinned corpus hashes.
+4. **Control regression evidence**: the frozen 36-cell diagnostic on the v5 candidate with the current dev identity (control.py recipe; output `/home/test/dml-debug/m12-gate-v5-20261204/control/`); score with the canonical scorer; retain `control.jsonl`.
+5. **The decisive run** (one attempt): evidence dir `/home/test/dml-debug/m12-gate-v5-20261204/attempt-1/` (fresh, empty):
+   ```
+   docker run --rm --name m12-gate-v5 --user 1000:1000 --gpus all --read-only --tmpfs /tmp:rw,size=2147483648 \
+     -v /home/test/DML-m8-neutral-smoke:/home/test/DML-m8-neutral-smoke:ro \
+     -v /home/test/dml-debug/m10-candidate-v5-20261113:/home/test/dml-debug/m10-candidate-v5-20261113:ro \
+     -v /home/test/dml-debug/llama3-8b-sft-v3-20260929/packages:/home/test/dml-debug/llama3-8b-sft-v3-20260929/packages:ro \
+     -v /home/test/.cache/huggingface:/home/test/.cache/huggingface:ro \
+     -v /home/test/dml-debug/m12-workload-longhaul3:/home/test/dml-debug/m12-workload-longhaul3:ro \
+     -v /home/test/dml-debug/m12-gate-v5-20261204/attempt-1:/home/test/dml-debug/m12-gate-v5-20261204/attempt-1:rw \
+     -e PYTHONPATH=/home/test/DML-m8-neutral-smoke/dml_core:/home/test/dml-debug/llama3-8b-sft-v3-20260929/packages \
+     -e LD_PRELOAD=<container sqlite lib from /home/test/dml-debug/sqlite-container-x86> \
+     -e CUBLAS_WORKSPACE_CONFIG=:4096:8 -e CUDA_VISIBLE_DEVICES=0 -e DML_SKIP_VENV_REEXEC=1 \
+     -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 -e HF_HOME=/home/test/.cache/huggingface \
+     -e HOME=/tmp -e USER=nvidia -e LOGNAME=nvidia -e DML_DEV_RUNTIME=development-x86-20261204 \
+     -e OMP_NUM_THREADS=4 -e MKL_NUM_THREADS=4 -e OPENBLAS_NUM_THREADS=4 \
+     -e TOKENIZERS_PARALLELISM=false -e TORCHINDUCTOR_CACHE_DIR=/tmp/dml-qwen3-inductor \
+     -w /home/test/DML-m8-neutral-smoke --entrypoint python3 \
+     vllm/vllm-openai@sha256:04563c302537a91aa49ebdfbceda96111c5712275999b7e8804fa598f0b5641d \
+     -m scripts.m12_longhaul.runner \
+     --workload /home/test/dml-debug/m12-workload-longhaul3 \
+     --out /home/test/dml-debug/m12-gate-v5-20261204/attempt-1 \
+     --snapshot /home/test/dml-debug/m10-candidate-v5-20261113/snapshot \
+     --development-checkpoint /home/test/dml-debug/m10-candidate-v5-20261113/snapshot/development-checkpoint.json \
+     --development-runtime-x86 --consumer-profile qwen3 --prompt-amendment no-phantom-citation-v4 \
+     --seed 0 --control-evidence /home/test/dml-debug/m12-gate-v5-20261204/control/control.jsonl
+   ```
+   Expected: 240 policy episodes (120 queries × 2 arms) + fallback/ablation rows per the runner's plan; wall estimate ~2–3h.
+6. **Score**: `python -m scripts.m12_longhaul.score_gate --attempt <attempt-1> --workload <workload> --control-evidence <control.jsonl>` — exit 0 PASS / 1 FAIL / 2 ERROR. The scorecard + statistics + SHA256SUMS live in the evidence dir.
+7. **Retention**: regardless of verdict, the evidence dir is never edited after scoring; failures are analyzed from retained evidence only.
+
+## Decision rule (verbatim from the charter)
+
+Clauses 1–4 must ALL PASS; clause 5 is reported. (1) lattice valid rate ≥ RAG's AND paired lower bound ≥ −0.02 with weights `[42/120, 42/120, 18/120, 12/120, 6/120]` (Amendment 1) via `paired_trinomial_inference(..., alpha=0.05, boundary_rule="wilks_plus_inflation")`; (2) read-cost ratio ≥ 1.25 (all 240 episode totals known, else FAIL); (3) 100% superseded rejection on applicable current_state finals per arm; (4) canonical control regression PASS 6/6 + floors; (5) lifecycle economics reported.
