@@ -66,6 +66,7 @@ from .services.context import build_context_report, compact_context
 from .services.episode_outcomes import outcome_memory_payload
 from .services.lifecycle import suppression_reason
 from .services.m8_accounting import known_or_unknown
+from .services.m12_metering import _lifecycle_snapshot, _usage_counts
 from .services.scoped_retrieval import (
     ScopedRetrievalRequest,
     recent_context_items,
@@ -148,23 +149,27 @@ class _MeteringSummarizer(Summarizer):
         self._is_maintenance = is_maintenance
 
     def summarize(self, text: str, max_len: int = 128) -> str:
-        result = self._inner.summarize(text, max_len=max_len)
         bucket = self._ledger["maintenance" if self._is_maintenance() else "write"]
         bucket["summarizer_calls"] += 1
-        usage = getattr(self._inner, "last_usage", None)
-        if usage is None:
-            runner = getattr(self._inner, "runner", None)
-            usage = getattr(runner, "last_usage", None)
-        input_tokens = output_tokens = None
-        if isinstance(usage, dict):
-            input_tokens = usage.get("input_tokens")
-            output_tokens = usage.get("output_tokens")
-        if type(input_tokens) is int and type(output_tokens) is int:
-            bucket["known_input_tokens"] += input_tokens
-            bucket["known_output_tokens"] += output_tokens
-        else:
-            bucket["unknown_usage_calls"] += 1
-        return result
+        succeeded = False
+        try:
+            result = self._inner.summarize(text, max_len=max_len)
+            succeeded = True
+            return result
+        finally:
+            if not succeeded:
+                bucket["failed_calls"] += 1
+            usage = getattr(self._inner, "last_usage", None)
+            if usage is None:
+                runner = getattr(self._inner, "runner", None)
+                usage = getattr(runner, "last_usage", None)
+            counts = _usage_counts(usage)
+            if counts is None:
+                bucket["unknown_usage_calls"] += 1
+            else:
+                input_tokens, output_tokens = counts
+                bucket["known_input_tokens"] += input_tokens
+                bucket["known_output_tokens"] += output_tokens
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -285,6 +290,7 @@ class DMLAdapter:
         self._cost_ledger: Dict[str, Dict[str, int]] = {
             stage: {
                 "summarizer_calls": 0,
+                "failed_calls": 0,
                 "known_input_tokens": 0,
                 "known_output_tokens": 0,
                 "unknown_usage_calls": 0,
@@ -2163,6 +2169,14 @@ class DMLAdapter:
         decay/abstraction still runs through the maintenance metering path.
         """
         self._run_aging(now=now)
+
+    def lifecycle_cost_ledger(self) -> Dict[str, object]:
+        """Return a detached M12 write/maintenance consumer-usage snapshot.
+
+        Derived token totals are ``None`` for any bucket containing an unknown
+        attempt. A bucket with no calls remains an exact architectural zero.
+        """
+        return _lifecycle_snapshot(self._cost_ledger)
 
     @outside_production_profile
     def maintenance_cost(self) -> Optional[int]:
