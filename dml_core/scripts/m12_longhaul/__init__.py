@@ -1,8 +1,6 @@
-"""M12 longhaul3 workload package: sealed generator and (builder B) policy runner.
+"""M12 long-horizon policy-in-loop gate (charter 2026-12-04).
 
-Builder A owns ``generate.py`` (deterministic sealed long-horizon workload,
-seed 20261206, namespace ``longhaul3_``) and the metering module
-``daystrom_dml.services.m12_metering``.  Nothing here runs a model or makes a
-quality claim; the seal proves byte integrity and strict-verifier winnability,
-not novelty — corpus novelty is proven by the separate leakage tests.
+Builder split per docs/m12-interface-contract-2026-12-04.md: A owns
+``generate.py`` and the metering service; B owns ``runner.py`` and
+``score_gate.py``. This package init is deliberately empty.
 """
