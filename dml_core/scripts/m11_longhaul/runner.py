@@ -59,6 +59,19 @@ Determinism and accounting discipline
   normalized, declared receipt embedding identity) serves every arm. There
   are no model calls anywhere: query answering is retrieval plus
   verbatim-truth matching against served records' metadata ``value``.
+* Write-side economics are metered two ways, kept strictly separate. The
+  adapter's M12 lifecycle ledger (``lifecycle_cost_ledger()``) counts every
+  summarizer call exactly and reports consumer-usage tokens, which stay
+  ``None`` here: ``DummySummarizer`` reports no consumer usage, and the M12
+  contract forbids presenting an estimator recount as consumer usage. What
+  IS deterministically derivable is measured by the runner-local
+  ``EstimatorUsageSummarizer``: exact call counts plus
+  ``utils.estimate_tokens`` over each call's input and output text — the
+  same estimator as the read side — declared as estimator-derived
+  (``token_counts_estimated: True``), never as consumer usage. Per-bucket
+  attribution uses the M12 checkpoint/delta machinery: a phase's estimator
+  tokens are attributed only when that phase's ledger delta shows calls in
+  exactly one bucket; anything else fails closed.
 * Unknown token counts stay ``None`` (the cost-ledger
   ``known_or_unknown`` convention); estimator-derived counts are labeled.
 * No wall-clock value enters the evidence: answers.jsonl and summary.json
@@ -101,11 +114,12 @@ from daystrom_dml.dml_adapter import DMLAdapter
 from daystrom_dml.multi_rag import MultiRAGStore, RAGBackendDescriptor
 from daystrom_dml.services.episode_tools import _digest
 from daystrom_dml.services.m8_memory_baseline import MemoryEvent, PersistentRAGBaseline
-from daystrom_dml.summarizer import DummySummarizer
+from daystrom_dml.services import m12_metering
+from daystrom_dml.summarizer import DummySummarizer, Summarizer
 
 from scripts.m11_longhaul import generate as gen
 
-RUNNER_VERSION = "m11-longhaul-runner-v1"
+RUNNER_VERSION = "m11-longhaul-runner-v2"
 ANSWERS_SCHEMA = "dml.m11.longhaul.answers.v1"
 SUMMARY_SCHEMA = "dml.m11.longhaul.summary.v1"
 
@@ -158,6 +172,109 @@ class LonghaulLexicalEmbedder:
 
 
 # ---------------------------------------------------------------------------
+# Deterministic estimator-derived write-side usage (M11 economics wiring).
+# ---------------------------------------------------------------------------
+
+class EstimatorUsageSummarizer(Summarizer):
+    """Pass-through summarizer that measures what is deterministically derivable.
+
+    The wrapped local lexical summarizer (``DummySummarizer``) issues no
+    consumer usage report, so the adapter's M12 lifecycle ledger correctly
+    keeps its token totals ``None``.  This wrapper measures the other honest
+    quantity: an exact count of successful calls plus
+    ``utils.estimate_tokens`` over each call's input text and returned text —
+    the same estimator the read side uses, so units are comparable.  The
+    counts are estimator-derived and are labeled as such in the summary; they
+    are never exposed as ``last_usage`` (this class deliberately has no such
+    attribute), so the M12 consumer-usage ledger still records every call as
+    unknown-usage instead of mistaking a recount for a consumer report.
+    """
+
+    ESTIMATOR_METHOD = "utils.estimate_tokens (~4 chars/token heuristic)"
+
+    def __init__(self, inner: Summarizer) -> None:
+        self._inner = inner
+        self._calls = 0
+        self._input_tokens = 0
+        self._output_tokens = 0
+
+    def summarize(self, text: str, max_len: int = 128) -> str:
+        result = self._inner.summarize(text, max_len=max_len)
+        # Count only successful calls; a raise leaves the counters untouched,
+        # matching the adapter ledger's failed-calls discipline.
+        self._calls += 1
+        self._input_tokens += utils.estimate_tokens(text)
+        self._output_tokens += utils.estimate_tokens(result)
+        return result
+
+    def cumulative(self) -> dict:
+        """A detached cumulative counter snapshot (successful calls only)."""
+        return {
+            "summarizer_calls": self._calls,
+            "input_tokens": self._input_tokens,
+            "output_tokens": self._output_tokens,
+        }
+
+
+def _cumulative_delta(before: dict, after: dict) -> dict:
+    delta = {}
+    for key in ("summarizer_calls", "input_tokens", "output_tokens"):
+        difference = after[key] - before[key]
+        if difference < 0:
+            raise RunnerError(f"estimator counter regression: {key}")
+        delta[key] = difference
+    return delta
+
+
+def _lifecycle_checkpoints() -> list:
+    """Checkpoint names in runner phase order (M12 checkpoint discipline)."""
+    return ["000-constructed", "001-ingested", "002-aged", "003-queries-complete"]
+
+
+def _phase_economics(checkpoints: list) -> dict:
+    """Attribute estimator-derived tokens to write/maintenance buckets per phase.
+
+    Bucket attribution comes from the M12 ledger delta between adjacent
+    checkpoints: a phase's estimator tokens land in a bucket only when that
+    phase's exact call-count delta shows calls in precisely that one bucket.
+    Any disagreement between the exact call counts and the estimator's call
+    count, or a phase touching both buckets, fails closed — attribution is
+    never guessed.
+    """
+    phases = []
+    estimated = {"write": {"summarizer_calls": 0, "input_tokens": 0, "output_tokens": 0},
+                 "maintenance": {"summarizer_calls": 0, "input_tokens": 0, "output_tokens": 0}}
+    for (name, ledger_before, est_before), (_next, ledger_after, est_after) in zip(
+            checkpoints, checkpoints[1:]):
+        ledger_delta = m12_metering.lifecycle_cost_delta(ledger_before, ledger_after)
+        est_delta = _cumulative_delta(est_before, est_after)
+        ledger_calls = {bucket: ledger_delta[bucket]["summarizer_calls"]
+                        for bucket in ("write", "maintenance")}
+        if est_delta["summarizer_calls"] != sum(ledger_calls.values()):
+            raise RunnerError(
+                f"estimator/ledger call-count divergence in phase after {name}")
+        active = [bucket for bucket, calls in ledger_calls.items() if calls]
+        if len(active) > 1:
+            raise RunnerError(
+                f"phase after {name} touched both ledger buckets; attribution refused")
+        attributed = None
+        if active:
+            attributed = active[0]
+            target = estimated[attributed]
+            for key in ("summarizer_calls", "input_tokens", "output_tokens"):
+                target[key] += est_delta[key]
+        phases.append({
+            "phase": f"{name}..{_next}",
+            "ledger_delta": ledger_delta,
+            "estimated_tokens": est_delta,
+            "attributed_bucket": attributed,
+        })
+    for bucket in estimated.values():
+        bucket["total_tokens"] = bucket["input_tokens"] + bucket["output_tokens"]
+    return {"phases": phases, "estimated": estimated}
+
+
+# ---------------------------------------------------------------------------
 # Lattice arm construction.
 # ---------------------------------------------------------------------------
 
@@ -196,12 +313,12 @@ def _lattice_config(storage_dir: Path) -> dict:
     }
 
 
-def build_lattice_adapter(storage_dir: Path) -> DMLAdapter:
+def build_lattice_adapter(storage_dir: Path, *, summarizer: Summarizer | None = None) -> DMLAdapter:
     """A receipted, aging-capable lattice arm; no production profile pin."""
     return DMLAdapter(
         config_overrides=_lattice_config(Path(storage_dir)),
         embedder=LonghaulLexicalEmbedder(),
-        summarizer=DummySummarizer(),
+        summarizer=summarizer if summarizer is not None else DummySummarizer(),
         start_aging_loop=False,
     )
 
@@ -932,6 +1049,88 @@ def compute_measurements(rows: list, manifest: dict) -> dict:
 # Seal, dry-run, evidence writing.
 # ---------------------------------------------------------------------------
 
+def _read_totals(rows: list, arm: str, classes: Iterable[str]) -> dict:
+    """Read-side totals over known token values; None stays None."""
+    selected = _rows_for(rows, arm, classes)
+
+    def _total(values: list) -> Optional[int]:
+        if any(v is None for v in values):
+            return None
+        total = 0
+        for value in values:
+            total += int(value)
+        return total
+
+    return {
+        "queries": len(selected),
+        "input_tokens": _total([_total_tokens(row) for row in selected]),
+        "output_tokens": _total(
+            [row["answer_record"]["read_cost"]["output_tokens"] for row in selected]),
+    }
+
+
+def _lifecycle_economics(ledger: dict, phase_economics: dict, rows: list,
+                         manifest: dict) -> dict:
+    """Full lifecycle economics: M12 consumer ledger + declared estimator view.
+
+    ``ledger`` is the adapter's final M12 snapshot (exact call counts;
+    consumer-usage tokens, ``None`` while usage is unknown). The estimator
+    view is the runner's own deterministic measurement, declared with its
+    method, never presented as consumer usage. The RAG arm's lifecycle ledger
+    is the architectural zero: it has no summarizer at all.
+    """
+    read_classes = manifest["measurements"]["read_cost"]["query_classes"]
+    lattice_read = _read_totals(rows, ARM_LATTICE, read_classes)
+    rag_read = _read_totals(rows, ARM_RAG, read_classes)
+    estimated = phase_economics["estimated"]
+    write_maintenance = (estimated["write"]["total_tokens"]
+                         + estimated["maintenance"]["total_tokens"])
+
+    def net(read: dict, write_maintenance_tokens: int) -> dict:
+        read_total = None
+        if read["input_tokens"] is not None and read["output_tokens"] is not None:
+            read_total = read["input_tokens"] + read["output_tokens"]
+        return {
+            "read": read,
+            "write_maintenance_tokens": write_maintenance_tokens,
+            "lifecycle_total_tokens": (
+                read_total + write_maintenance_tokens if read_total is not None else None
+            ),
+        }
+
+    return {
+        "consumer_reported": {
+            "note": ("M12 lifecycle ledger: exact call counts; consumer-usage "
+                     "tokens. DummySummarizer reports no usage, so tokens are "
+                     "None (never zero-filled, never estimator-recounted)."),
+            ARM_LATTICE: ledger,
+            ARM_RAG: m12_metering.zero_lifecycle_cost_ledger(),
+        },
+        "estimator_derived": {
+            "method": EstimatorUsageSummarizer.ESTIMATOR_METHOD,
+            "token_counts_estimated": True,
+            "note": ("the same estimator as the read side; measures the local "
+                     "lexical summarizer's derivable token volume; not consumer "
+                     "usage"),
+            ARM_LATTICE: estimated,
+            ARM_RAG: {"write": {"summarizer_calls": 0, "input_tokens": 0,
+                                "output_tokens": 0, "total_tokens": 0},
+                      "maintenance": {"summarizer_calls": 0, "input_tokens": 0,
+                                      "output_tokens": 0, "total_tokens": 0}},
+        },
+        "phases": phase_economics["phases"],
+        "net": {
+            "note": ("read side estimator-derived (existing read-cost "
+                     "measurement); write+maintenance estimator-derived per the "
+                     "declared method; the lifecycle totals mix no consumer "
+                     "values"),
+            "token_counts_estimated": True,
+            ARM_LATTICE: net(lattice_read, write_maintenance),
+            ARM_RAG: net(rag_read, 0),
+        },
+    }
+
+
 def dry_run(workload_dir: Path) -> dict:
     """Validate the seal and the workload's structure; build nothing."""
     manifest = gen.verify_seal(Path(workload_dir))
@@ -1020,20 +1219,34 @@ def run(workload_dir: Path, out_dir: Path, *, seed: int = 0) -> dict:
     rows: list[dict] = []
 
     # --- LATTICE arm (primary + cookbook "with") --------------------------
-    lattice = build_lattice_adapter(state_dir / ARM_LATTICE)
+    probe = EstimatorUsageSummarizer(DummySummarizer())
+    lattice = build_lattice_adapter(state_dir / ARM_LATTICE, summarizer=probe)
     lattice_digest = gen.event_stream_digest(event_bytes)
+    checkpoint_names = _lifecycle_checkpoints()
+    checkpoints: list[tuple] = []
+
+    def snapshot(index: int) -> None:
+        checkpoints.append((checkpoint_names[index],
+                            lattice.lifecycle_cost_ledger(), probe.cumulative()))
+
     try:
+        snapshot(0)
         lattice_ingest = ingest_lattice(lattice, events, key_prefix="m11:longhaul:primary")
+        snapshot(1)
         lattice_aging = replay_aging_schedule(lattice, schedule)
+        snapshot(2)
         for query in queries:
             rows.append(answer_lattice(lattice, query, query_at=query_at,
                                        superseded=superseded))
+        snapshot(3)
         lattice_cost = {
             bucket: dict(counters) for bucket, counters in lattice._cost_ledger.items()
         }
         lattice_maintenance_cost = lattice.maintenance_cost()
+        lattice_lifecycle_ledger = lattice.lifecycle_cost_ledger()
     finally:
         lattice.close(persist=False)
+    phase_economics = _phase_economics(checkpoints)
 
     # --- LATTICE arm, cookbook ablation ("without" past-episode records) ---
     ablation = build_lattice_adapter(state_dir / "lattice_no_cookbook")
@@ -1120,6 +1333,8 @@ def run(workload_dir: Path, out_dir: Path, *, seed: int = 0) -> dict:
         },
         "answer_rows": len(rows),
         "measurements": measurements,
+        "lifecycle_economics": _lifecycle_economics(
+            lattice_lifecycle_ledger, phase_economics, rows, manifest),
         "accounting": {
             "unknown_stays_none": True,
             "no_model_calls": True,
