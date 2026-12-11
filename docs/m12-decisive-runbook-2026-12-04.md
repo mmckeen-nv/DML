@@ -11,6 +11,7 @@ Reconciliation state: builders A+B merged at `8f6aa3b`; seam conformance audited
 3. Control regression: the same adapter + amendment on the frozen 36-cell diagnostic scores **PASS 6/6** under the canonical scorer (`python -m scripts.m8_battery.score_gate --evidence <control.jsonl>`). Fresh control evidence is gathered in this runbook (step 4) on the CURRENT hardware (development-x86-20261204).
 4. `vllm-small` running; GPU budget: vllm-small ~30GB + policy ~32GB peak < 65GB.
 5. No other DML containers running.
+6. The M12 metered summarizer station is running on 133 (`/home/test/dml-debug/m12-summarizer-v1/launch_summarizer_station.sh`; config `/home/test/dml-debug/m12-summarizer-v1/config.json`; non-longhaul3 probe evidence `probe-20261211.json` must be PASS). The runner fails preflight without `--summarizer-config`.
 
 ## Execution sequence (station 192.168.50.133, user test)
 
@@ -26,6 +27,7 @@ Reconciliation state: builders A+B merged at `8f6aa3b`; seam conformance audited
      -v /home/test/dml-debug/llama3-8b-sft-v3-20260929/packages:/home/test/dml-debug/llama3-8b-sft-v3-20260929/packages:ro \
      -v /home/test/.cache/huggingface:/home/test/.cache/huggingface:ro \
      -v /home/test/dml-debug/m12-workload-longhaul3:/home/test/dml-debug/m12-workload-longhaul3:ro \
+     -v /home/test/dml-debug/m12-summarizer-v1:/home/test/dml-debug/m12-summarizer-v1:ro \
      -v /home/test/dml-debug/m12-gate-v5-20261204/attempt-1:/home/test/dml-debug/m12-gate-v5-20261204/attempt-1:rw \
      -e PYTHONPATH=/home/test/DML-m8-neutral-smoke/dml_core:/home/test/dml-debug/llama3-8b-sft-v3-20260929/packages \
      -e LD_PRELOAD=<container sqlite lib from /home/test/dml-debug/sqlite-container-x86> \
@@ -40,11 +42,17 @@ Reconciliation state: builders A+B merged at `8f6aa3b`; seam conformance audited
      --workload /home/test/dml-debug/m12-workload-longhaul3 \
      --out /home/test/dml-debug/m12-gate-v5-20261204/attempt-1 \
      --snapshot /home/test/dml-debug/m10-candidate-v5-20261113/snapshot \
-     --development-checkpoint /home/test/dml-debug/m10-candidate-v5-20261113/snapshot/development-checkpoint.json \
+     --development-checkpoint /home/test/dml-debug/m10-candidate-v5-20261113/development-checkpoint.json \
+     --summarizer-config /home/test/dml-debug/m12-summarizer-v1/config.json \
      --development-runtime-x86 --consumer-profile qwen3 --prompt-amendment no-phantom-citation-v4 \
      --seed 0 --control-evidence /home/test/dml-debug/m12-gate-v5-20261204/control/control.jsonl
    ```
    Expected: 240 policy episodes (120 queries × 2 arms) + fallback/ablation rows per the runner's plan; wall estimate ~2–3h.
+
+   Runbook notes (2026-12-11):
+   - **Checkpoint path corrected**: the declaration file lives at the candidate ROOT, `/home/test/dml-debug/m10-candidate-v5-20261113/development-checkpoint.json`; the `snapshot/development-checkpoint.json` path previously printed above does not exist on station.
+   - **Checkpoint-label repair (gate executor, 2026-12-11)**: the checkpoint's `label` was repaired label-only from `development-m10-v5-20261113` to the single admitted label `development-m10-candidate-v5-20261113` (adapter/manifest sha256 unchanged); the original is retained at `/home/test/dml-debug/m12-gate-v5-20261204/orig-development-checkpoint.json`.
+   - **Summarizer station provisioned**: the preflight-blocking missing artifact is now the metered station at `http://192.168.50.133:8091` (`station-json-http-v1`), backed by vllm-small `qwen3-4b` with a deterministic sampler (`temperature 0, seed 0`); usage is consumer-reported from the upstream response `usage` field only — absent or malformed usage is reported unknown (`None`), never estimated. Identity pins: prompt-template sha256 `1ad6b6816d35dd09e883caaac4e622d177dbf4d1ff338c7ee37cbb00d3b5e168`, tokenizer sha256 `a03a58d1e2eddaa1647deaded8f491a9cd20284f7f83916d7427c103c9fd8aad` (sha256 of the sorted per-file sha256s of `merges.txt`, `tokenizer.json`, `tokenizer_config.json`, `vocab.json` in HF snapshot `cdbee75f17c01a7cc42f958dc650907174af0554`). Probe: 10/10 synthetic non-longhaul3 summaries, usage consumer-reported on every call, max latency 0.287s — evidence `probe-20261211.json`.
 6. **Score**: `python -m scripts.m12_longhaul.score_gate --attempt <attempt-1> --workload <workload> --control-evidence <control.jsonl>` — exit 0 PASS / 1 FAIL / 2 ERROR. The scorecard + statistics + SHA256SUMS live in the evidence dir.
 7. **Retention**: regardless of verdict, the evidence dir is never edited after scoring; failures are analyzed from retained evidence only.
 
