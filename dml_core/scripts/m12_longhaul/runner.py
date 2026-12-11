@@ -117,10 +117,15 @@ DEVELOPMENT_RUNTIME_LABEL = "development-x86-20261204"
 CHECKPOINT_LABEL = "development-m10-candidate-v5-20261113"
 ADAPTER_SHA256 = "af23908a92d6b9169ae339fedbcd4573bf83b56ff87c3be57edc50336ae5408c"
 
-# The frozen retrieve schema's own maximum is 10; M12 presents the declared
-# per-episode cap 8 (the RAG baseline's frozen limit) so both arms face the
-# identical ceiling by construction (contract section 5.1 "model schema cap is
-# 8" read with runner_transport_native's declared-cap mechanism).
+# The frozen retrieve schema's own maximum is 10 and is NEVER mutated: the
+# presented schema is the canonical pinned one that both SFT consumers
+# byte-pin in source_order_request (the M8 transport-native lesson, 5a2eb5c;
+# M12 attempt-1 root cause 2026-12-11). The declared per-episode cap 8 (the
+# RAG baseline's frozen limit) is enforced one layer down by
+# SelectedProfileEpisodeTools as a proven no-dispatch validation rejection
+# with model feedback — never a silent clamp, never a schema rewrite — so
+# both arms face the identical ceiling by construction (contract section 5.1
+# "model schema cap is 8").
 PRESENTED_TOP_K_CAP = 8
 RAG_TOP_K_CAP = battery.RAG_TOP_K_CAP  # 8, the baseline's frozen limit
 RAG_TOKEN_BUDGET = 2048
@@ -922,7 +927,6 @@ def run_policy_episode(query: dict, arm: str, *, backend, seed_receipts,
             effective_time=float(query_at),
             episode_id=episode_id,
             consumer_profile=CONSUMER_PROFILE,
-            tool_top_k_max=PRESENTED_TOP_K_CAP,
         )
         control._fill_from_report(row, report)
         battery._annotate_retrieval_evidence(row, report)
@@ -1520,6 +1524,43 @@ def _load_checkpoint_identity(path: Path) -> dict:
     return identity
 
 
+def _preflight_consumer_smoke(snapshot, checkpoint_identity) -> None:
+    """Construct the real consumer, compile the exact step-0 request, dispose.
+
+    No execute(): no GPU dispatch, no workload access, nothing written to the
+    evidence dir. compile() binds a slot in the consumer's bounded request set
+    that only offline consumers may release, so the smoke consumer is a
+    throwaway: close it and let main() construct the attempt consumer fresh.
+    Runs before fresh_out_dir/write_preflight, so any compile rejection (the
+    attempt-1 schema-mutation defect included) aborts with exit 1 and zero
+    evidence-dir writes — the one-shot attempt license is never burned.
+    """
+    from daystrom_dml.services.agent_episode import build_episode_request
+
+    try:
+        smoke = control.dev_x86_consumer_factory(
+            snapshot, development_checkpoint=checkpoint_identity,
+            profile=CONSUMER_PROFILE)
+    except Exception as exc:  # noqa: BLE001 — fail closed, never repaired
+        raise RunnerError(f"preflight consumer smoke failed closed: "
+                          f"{type(exc).__name__}: {exc}") from exc
+    try:
+        request = build_episode_request(
+            {"id": TASK_ID, "prompt": "preflight-smoke"},
+            limits=EpisodeLimits(max_steps=MAX_STEPS, output_tokens=OUTPUT_TOKENS),
+            allowed_tools=control.ALLOWED_TOOLS,
+            consumer_profile=CONSUMER_PROFILE)  # the exact episode-path kwargs
+        smoke.compile(request["messages"], request["tools"],
+                      output_reserved_tokens=request["output_reserved_tokens"])
+    except Exception as exc:  # noqa: BLE001 — fail closed, never repaired
+        raise RunnerError(f"preflight consumer smoke failed closed: "
+                          f"{type(exc).__name__}: {exc}") from exc
+    finally:
+        close = getattr(smoke, "close", None)
+        if callable(close):
+            close()
+
+
 def _build_summarizer(config_path):
     from daystrom_dml.services import m12_metering
 
@@ -1586,6 +1627,14 @@ def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
 
         events, queries, manifest, event_bytes = load_workload(Path(args.workload),
                                                                decisive=decisive)
+        # Preflight consumer smoke (fail-closed): construct the real admitted
+        # consumer, compile the exact step-0 request shape once, dispose. Runs
+        # before the evidence dir is engaged and before any attempt license
+        # state is written, so a rejection exits 1 with zero evidence-dir
+        # writes. Injected consumers are the offline test seam; the runner
+        # only smokes what it constructs itself.
+        if consumer is None:
+            _preflight_consumer_smoke(args.snapshot, checkpoint_identity)
         out_dir = fresh_out_dir(Path(args.out))
         summarizer_obj = summarizer
         if summarizer_obj is None:
@@ -1600,6 +1649,10 @@ def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
             "summarizer_identity": deepcopy(getattr(summarizer_obj, "identity", None)),
             "workload": str(args.workload),
         }
+        if launch["repo_commit"] == "unknown":
+            raise RunnerError(
+                "repo commit provenance is unrecordable from this tree; "
+                "refusing to start an attempt whose launch cannot be pinned")
         write_preflight(out_dir, manifest=manifest, queries=queries, launch=launch,
                         control_scorecard=control_scorecard,
                         checkpoint_identity=checkpoint_identity,
@@ -1620,6 +1673,17 @@ def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
                 args.snapshot, development_checkpoint=checkpoint_identity,
                 profile=CONSUMER_PROFILE)
             owns_consumer = True
+        # Fail closed before any episode: the policy must be the admitted
+        # qwen3 SFTv1 consumer. A dummy/fallback/wrong-class construction is
+        # an immediate error exit, never a run (root cause 2026-12-11).
+        if (type(policy).__name__ != "LocalQwen3SFTV1ActionInputConsumer"
+                or getattr(policy, "identity", None) is None):
+            if owns_consumer:
+                close = getattr(policy, "close", None)
+                if callable(close):
+                    close()
+            raise RunnerError(
+                "policy consumer is not the admitted qwen3 SFTv1 consumer")
         try:
             _write_json(out_dir / "attempt.json", {
                 "schema": ATTEMPT_SCHEMA, "runner": RUNNER_VERSION, "state": "running",

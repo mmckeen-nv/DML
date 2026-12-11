@@ -19,9 +19,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from daystrom_dml.contracts.profile import PROFILE_ID
 from daystrom_dml.summarizer import Summarizer
 from daystrom_dml.services.episode_tools import canonical
 from scripts.m11_longhaul import generate as m11_gen
+from scripts.m8_battery import control
 from scripts.m12_longhaul import runner
 from scripts.m12_longhaul import score_gate as gate
 from test_agent_episode_runtime import ScriptedConsumer, final, tool
@@ -491,6 +493,13 @@ class Qwen3MatrixConsumer(ScriptedConsumer):
         )
 
 
+# A double admitted under the real consumer's class name: main() fails closed
+# unless the policy IS a LocalQwen3SFTV1ActionInputConsumer (root cause
+# 2026-12-11), so the offline seam must stand in under the admitted name.
+AdmittedMatrixConsumer = type(
+    "LocalQwen3SFTV1ActionInputConsumer", (Qwen3MatrixConsumer,), {})
+
+
 def _contains(text, value):
     from scripts.m8_battery import verifiers
 
@@ -798,7 +807,7 @@ def test_cli_end_to_end_offline(mini_workload, tmp_path, monkeypatch, capsys):
          "--snapshot", str(tmp_path), "--development-checkpoint", str(checkpoint),
          "--summarizer-config", str(tmp_path / "summarizer.json"),
          "--control-evidence", str(control_path), "--development-runtime-x86"],
-        consumer=Qwen3MatrixConsumer(scripted_actions(queries)),
+        consumer=AdmittedMatrixConsumer(scripted_actions(queries)),
         summarizer=ScriptedSummarizer(), clock=fixed_clock,
         lifecycle_reader=ledger_reader, zero_lifecycle=zero_ledger,
         lifecycle_delta=ledger_delta, decisive=False)
@@ -839,7 +848,7 @@ def test_cli_end_to_end_offline(mini_workload, tmp_path, monkeypatch, capsys):
          "--snapshot", str(tmp_path), "--development-checkpoint", str(checkpoint),
          "--summarizer-config", str(tmp_path / "summarizer.json"),
          "--control-evidence", str(control_path), "--development-runtime-x86"],
-        consumer=Qwen3MatrixConsumer(scripted_actions(queries)),
+        consumer=AdmittedMatrixConsumer(scripted_actions(queries)),
         summarizer=ScriptedSummarizer(), clock=fixed_clock,
         lifecycle_reader=ledger_reader, zero_lifecycle=zero_ledger,
         lifecycle_delta=ledger_delta, decisive=False)
@@ -1059,3 +1068,197 @@ def test_m11_substrate_matrix(mini_workload, tmp_path):
     # Aging genuinely abstracted the cold arcs at M11 scale.
     assert matrix["aging"][-1]["gists"] > 0
     assert matrix["metering_phase_violation"] is False
+
+# ---------------------------------------------------------------------------
+# Zero-dispatch fix pins (root cause 2026-12-11): the presented schema is the
+# canonical uncapped definition; the declared cap 8 is bridge-enforced; the
+# preflight smoke constructs and compiles before the evidence dir exists.
+# ---------------------------------------------------------------------------
+
+def _live_cli_args(workload_dir, out_dir, tmp_path):
+    """The closed live flag set against the mini workload (decisive=False)."""
+    control_path = tmp_path / "control.jsonl"
+    write_control_evidence(control_path)  # canonical 36-cell PASS 6/6 evidence
+    checkpoint = tmp_path / "checkpoint.json"
+    checkpoint.write_text(json.dumps({
+        "label": runner.CHECKPOINT_LABEL, "manifest_sha256": "c" * 64,
+        "adapter_sha256": runner.ADAPTER_SHA256}))
+    return ["--workload", str(workload_dir), "--out", str(out_dir),
+            "--snapshot", str(tmp_path), "--development-checkpoint", str(checkpoint),
+            "--summarizer-config", str(tmp_path / "summarizer.json"),
+            "--control-evidence", str(control_path), "--development-runtime-x86"]
+
+
+def _matrix_doubles():
+    return dict(summarizer=ScriptedSummarizer(), clock=fixed_clock,
+                lifecycle_reader=ledger_reader, zero_lifecycle=zero_ledger,
+                lifecycle_delta=ledger_delta, decisive=False)
+
+
+class _StubBackend:
+    """Minimal adapter surface for run_policy_episode's toolbox construction."""
+    production_profile_id = PROFILE_ID
+    identity = {"backend": "stub", "model_id": "none"}
+    dispatches = []
+
+
+def test_episode_kwargs_produce_canonical_uncapped_schema():
+    """Schema parity: the runner's exact episode kwargs present the canonical
+    uncapped retrieve definition, clean through the real qwen3 pin."""
+    from daystrom_dml.contracts.agent_episode import episode_tool_definitions
+    from daystrom_dml.contracts.model_input import ModelInputError, ModelInputRequest
+    from daystrom_dml.services.agent_episode import build_episode_request
+    from daystrom_dml.services.qwen3_sft_v1_action_input import source_order_request
+
+    limits = runner.EpisodeLimits(max_steps=runner.MAX_STEPS,
+                                  output_tokens=runner.OUTPUT_TOKENS)
+    # The exact kwargs the episode path (and the preflight smoke) use.
+    request = build_episode_request(
+        {"id": runner.TASK_ID, "prompt": "schema-parity"},
+        limits=limits, allowed_tools=control.ALLOWED_TOOLS,
+        consumer_profile=runner.CONSUMER_PROFILE)
+    canonical = [definition for definition in episode_tool_definitions()
+                 if definition["function"]["name"] in control.ALLOWED_TOOLS]
+    assert request["tools"] == canonical
+    # The real consumer schema pin accepts the runner's request (no model load).
+    _messages, tools = source_order_request(ModelInputRequest.from_payload(request))
+    assert tools == canonical
+    # The deleted kwarg was the attempt-1 defect: with it the schema mutates
+    # (top_k.maximum 10 -> 8) and the pin raises — the zero-dispatch signature.
+    capped = build_episode_request(
+        {"id": runner.TASK_ID, "prompt": "schema-parity"},
+        limits=limits, allowed_tools=control.ALLOWED_TOOLS,
+        consumer_profile=runner.CONSUMER_PROFILE,
+        tool_top_k_max=runner.PRESENTED_TOP_K_CAP)
+    assert capped["tools"] != canonical
+    with pytest.raises(ModelInputError, match="Tool schema differs"):
+        source_order_request(ModelInputRequest.from_payload(capped))
+
+
+def test_run_policy_episode_never_mutates_presented_schema(mini_workload, monkeypatch):
+    """The episode invocation passes no schema-cap kwarg; the declared cap 8
+    still binds one layer down, on the toolbox."""
+    _events, queries, manifest, _bytes = runner.load_workload(mini_workload)
+    captured = {}
+
+    class Sentinel(Exception):
+        pass
+
+    def spy(**kwargs):
+        captured.update(kwargs)
+        raise Sentinel("short-circuit after kwargs capture")
+
+    monkeypatch.setattr(runner, "run_episode_with_test_dependencies", spy)
+    row = runner.run_policy_episode(
+        queries[0], "lattice", backend=_StubBackend(), seed_receipts=[],
+        observations=[], consumer=Qwen3MatrixConsumer([]), manifest=manifest,
+        limits=runner.EpisodeLimits(max_steps=runner.MAX_STEPS,
+                                    output_tokens=runner.OUTPUT_TOKENS),
+        query_at=QUERY_AT, summarizer_identity=None, ingestion={})
+    assert row["failure"] == "Sentinel: short-circuit after kwargs capture"
+    assert "tool_top_k_max" not in captured  # the deleted defect kwarg
+    assert captured["toolbox"].retrieve_top_k_cap == runner.PRESENTED_TOP_K_CAP
+    assert captured["consumer_profile"] == runner.CONSUMER_PROFILE
+
+
+def test_schema_cap_kwarg_stays_deleted_regression_pin():
+    """Grep-level pin: the schema-mutating kwarg never returns to the runner."""
+    source = Path(runner.__file__).read_text(encoding="utf-8")
+    assert "tool_top_k_max" not in source
+
+
+def test_main_fail_closed_on_wrong_consumer_class(mini_workload, tmp_path,
+                                                  monkeypatch, capsys):
+    """An injected consumer that is not the admitted qwen3 SFTv1 consumer is
+    an immediate error exit before any episode: zero rows, the attempt never
+    reaches 'running'."""
+    monkeypatch.setenv("DML_DEV_RUNTIME", runner.DEVELOPMENT_RUNTIME_LABEL)
+    out_dir = tmp_path / "attempt"
+    code = runner.main(
+        _live_cli_args(mini_workload, out_dir, tmp_path),
+        consumer=Qwen3MatrixConsumer([]),  # NOT the admitted consumer class
+        **_matrix_doubles())
+    assert code == 1
+    assert "not the admitted qwen3 SFTv1 consumer" in capsys.readouterr().err
+    assert (out_dir / "episodes.jsonl").read_text() == ""
+    attempt = json.loads((out_dir / "attempt.json").read_text())
+    assert attempt["state"] == "planned"
+
+
+def test_main_fail_closed_on_wrong_constructed_consumer(mini_workload, tmp_path,
+                                                        monkeypatch, capsys):
+    """The constructed path fails closed too: the factory returning a
+    dummy/wrong class is an error exit before any episode."""
+    monkeypatch.setenv("DML_DEV_RUNTIME", runner.DEVELOPMENT_RUNTIME_LABEL)
+    monkeypatch.setattr(
+        runner.control, "dev_x86_consumer_factory",
+        lambda snapshot, development_checkpoint=None, profile=None:
+            Qwen3MatrixConsumer([]))
+    out_dir = tmp_path / "attempt"
+    code = runner.main(_live_cli_args(mini_workload, out_dir, tmp_path),
+                       **_matrix_doubles())
+    assert code == 1
+    assert "not the admitted qwen3 SFTv1 consumer" in capsys.readouterr().err
+    assert (out_dir / "episodes.jsonl").read_text() == ""
+    attempt = json.loads((out_dir / "attempt.json").read_text())
+    assert attempt["state"] == "planned"
+
+
+def test_dry_run_constructs_nothing_preflight_smoke_does(mini_workload, tmp_path,
+                                                         monkeypatch, capsys):
+    """Dry-run never calls the consumer factory; the live path runs the
+    preflight smoke (construct + compile + dispose) BEFORE fresh_out_dir,
+    then constructs the attempt consumer fresh."""
+    _events, queries, _manifest, _bytes = runner.load_workload(mini_workload)
+    monkeypatch.setenv("DML_DEV_RUNTIME", runner.DEVELOPMENT_RUNTIME_LABEL)
+    order = []
+
+    def spy_factory(snapshot, development_checkpoint=None, profile=None):
+        order.append("factory")
+        # Call 1 is the throwaway smoke consumer; call 2 is the attempt's.
+        actions = scripted_actions(queries) if order.count("factory") == 2 else []
+        return AdmittedMatrixConsumer(actions)
+
+    real_fresh = runner.fresh_out_dir
+
+    def spy_fresh(out_dir):
+        order.append("fresh_out_dir")
+        return real_fresh(out_dir)
+
+    monkeypatch.setattr(runner.control, "dev_x86_consumer_factory", spy_factory)
+    monkeypatch.setattr(runner, "fresh_out_dir", spy_fresh)
+    assert runner.main(["--workload", str(mini_workload), "--dry-run"],
+                       decisive=False) == 0
+    capsys.readouterr()
+    assert order == []  # dry-run constructs nothing
+    code = runner.main(_live_cli_args(mini_workload, tmp_path / "attempt", tmp_path),
+                       **_matrix_doubles())
+    capsys.readouterr()
+    assert order == ["factory", "fresh_out_dir", "factory"]
+    # The mini mix scores an honest FAIL (as in the e2e test); the matrix ran.
+    assert code == 1
+
+
+def test_preflight_smoke_failure_burns_no_attempt(mini_workload, tmp_path,
+                                                  monkeypatch, capsys):
+    """A compile rejection in the smoke (the attempt-1 signature) exits 1
+    before the evidence dir exists: zero writes, no dispatch, license intact."""
+    from daystrom_dml.contracts.model_input import ModelInputError
+
+    class RejectingConsumer(AdmittedMatrixConsumer):
+        def compile(self, messages, tools, *, output_reserved_tokens):
+            raise ModelInputError("Tool schema differs from original DML definition")
+
+    monkeypatch.setenv("DML_DEV_RUNTIME", runner.DEVELOPMENT_RUNTIME_LABEL)
+    monkeypatch.setattr(
+        runner.control, "dev_x86_consumer_factory",
+        lambda snapshot, development_checkpoint=None, profile=None:
+            RejectingConsumer([]))
+    out_dir = tmp_path / "attempt"
+    code = runner.main(_live_cli_args(mini_workload, out_dir, tmp_path),
+                       **_matrix_doubles())
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "preflight consumer smoke failed closed" in err
+    assert "Tool schema differs" in err
+    assert not out_dir.exists()  # the smoke precedes the evidence dir entirely
