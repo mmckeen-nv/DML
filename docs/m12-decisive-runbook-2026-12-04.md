@@ -61,3 +61,7 @@ Reconciliation state: builders A+B merged at `8f6aa3b`; seam conformance audited
 ## Decision rule (verbatim from the charter)
 
 Clauses 1–4 must ALL PASS; clause 5 is reported. (1) lattice valid rate ≥ RAG's AND paired lower bound ≥ −0.02 with weights `[42/120, 42/120, 18/120, 12/120, 6/120]` (Amendment 1) via `paired_trinomial_inference(..., alpha=0.05, boundary_rule="wilks_plus_inflation")`; (2) read-cost ratio ≥ 1.25 (all 240 episode totals known, else FAIL); (3) 100% superseded rejection on applicable current_state finals per arm; (4) canonical control regression PASS 6/6 + floors; (5) lifecycle economics reported.
+
+## Amendment 2 (2026-12-11): attempt-1 voided as measurement
+
+attempt-1 (2026-12-11) produced 240 episode rows with ZERO model dispatches (harness schema-mutation defect, root cause committed 91662c4, fix 66d3fe0). **Owner decision: void as a measurement** — it contained no policy-behavior information; the rows are retained permanently as harness-defect evidence. attempt-2 runs under the repaired runner with the preflight consumer smoke (step 5). The one-shot rule applies to attempts that dispatch the model.
