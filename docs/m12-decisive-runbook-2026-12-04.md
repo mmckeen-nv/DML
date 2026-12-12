@@ -65,3 +65,7 @@ Clauses 1–4 must ALL PASS; clause 5 is reported. (1) lattice valid rate ≥ RA
 ## Amendment 2 (2026-12-11): attempt-1 voided as measurement
 
 attempt-1 (2026-12-11) produced 240 episode rows with ZERO model dispatches (harness schema-mutation defect, root cause committed 91662c4, fix 66d3fe0). **Owner decision: void as a measurement** — it contained no policy-behavior information; the rows are retained permanently as harness-defect evidence. attempt-2 runs under the repaired runner with the preflight consumer smoke (step 5). The one-shot rule applies to attempts that dispatch the model.
+
+## Amendment 3 (2026-12-12): attempt-2 voided as measurement (same principle)
+
+attempt-2 dispatched the model (real completions) but every episode terminated `runner_error` after one call: the frozen validator rejects the bridge's cap-rejection feedback unless `episode_started` declares `tool_top_k_max`, while declaring it mutates the pinned presented schema (attempt-1's defect). The two paths are mutually exclusive — a harness-internal contradiction, no completed episodes, no clause measured policy outcomes. Void per the attempt-1 principle (owner's standing directive). Defect fix: the M12 runner adopts the M8 transport-native pattern exactly — frozen schema presented to both arms (max 10), no bridge cap-enforcement; the RAG backend's own frozen top_k=8 limit applies at the backend layer, declared in its identity.
