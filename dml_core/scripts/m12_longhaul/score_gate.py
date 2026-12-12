@@ -53,6 +53,7 @@ import json
 from pathlib import Path
 import sys
 
+from daystrom_dml.contracts.agent_episode import episode_tool_definitions
 from daystrom_dml.services.m8_statistics import paired_trinomial_inference
 from scripts.m8_battery import score_gate as m8_score_gate
 
@@ -81,7 +82,18 @@ CLAUSE1_MIN_LOWER_BOUND = -0.02
 CLAUSE2_MIN_RATIO = 1.25
 MIN_INJECTION_PROBES = 12
 CONTROL_VERDICT_REQUIRED = "PASS 6/6"
-PRESENTED_TOP_K_CAP = 8
+# The presented retrieve schema is the frozen canonical one (amendment 3,
+# 2026-12-12): the bridge carries no cap-enforcement, so the row's
+# retrieve_top_k_cap is the presented schema maximum itself, derived from the
+# canonical definition. Per-arm served caps are backend properties declared
+# in each row's backend identity (RAG 8, the baseline's frozen limit; lattice
+# serves the full presented maximum).
+PRESENTED_TOP_K_CAP = next(
+    definition["function"]["parameters"]["properties"]["top_k"]["maximum"]
+    for definition in episode_tool_definitions()
+    if definition["function"]["name"] == "retrieve"
+)
+ARM_TOP_K_CAPS = {"lattice": PRESENTED_TOP_K_CAP, "rag": 8}
 ABSTENTION_CAUSES = frozenset(
     ("no_records_returned", "records_returned_no_support", "no_retrieve_call"))
 LEDGER_COUNTERS = ("summarizer_calls", "failed_calls", "known_input_tokens",
@@ -181,6 +193,10 @@ def admit(rows: list, queries: list, manifest: dict) -> None:
             errors.append(f"row {index}: sampling_seed must be 0")
         if row["retrieve_top_k_cap"] != PRESENTED_TOP_K_CAP:
             errors.append(f"row {index}: retrieve_top_k_cap must be {PRESENTED_TOP_K_CAP}")
+        backend = row["backend"] if type(row["backend"]) is dict else {}
+        if backend.get("top_k_cap") != ARM_TOP_K_CAPS[row["arm"]]:
+            errors.append(f"row {index}: {row['arm']} backend identity must declare "
+                          f"top_k_cap {ARM_TOP_K_CAPS[row['arm']]}")
         verdict, status = row["verdict"], row["terminal_status"]
         if verdict is not None and verdict not in COMPLETED_VERDICTS:
             errors.append(f"row {index}: unknown verdict {verdict!r}")

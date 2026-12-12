@@ -1123,21 +1123,25 @@ def test_episode_kwargs_produce_canonical_uncapped_schema():
     # The real consumer schema pin accepts the runner's request (no model load).
     _messages, tools = source_order_request(ModelInputRequest.from_payload(request))
     assert tools == canonical
-    # The deleted kwarg was the attempt-1 defect: with it the schema mutates
-    # (top_k.maximum 10 -> 8) and the pin raises — the zero-dispatch signature.
+    # The deleted kwarg was the attempt-1 defect: with a cap BELOW the
+    # canonical maximum the schema mutates (top_k.maximum 10 -> 8) and the
+    # pin raises — the zero-dispatch signature.
     capped = build_episode_request(
         {"id": runner.TASK_ID, "prompt": "schema-parity"},
         limits=limits, allowed_tools=control.ALLOWED_TOOLS,
         consumer_profile=runner.CONSUMER_PROFILE,
-        tool_top_k_max=runner.PRESENTED_TOP_K_CAP)
+        tool_top_k_max=8)
     assert capped["tools"] != canonical
+    assert runner.PRESENTED_TOP_K_CAP == 10  # derived from the canonical schema
     with pytest.raises(ModelInputError, match="Tool schema differs"):
         source_order_request(ModelInputRequest.from_payload(capped))
 
 
 def test_run_policy_episode_never_mutates_presented_schema(mini_workload, monkeypatch):
-    """The episode invocation passes no schema-cap kwarg; the declared cap 8
-    still binds one layer down, on the toolbox."""
+    """The episode invocation passes no schema-cap kwarg AND no bridge
+    cap-enforcement kwarg (the attempt-2 catch-22): the toolbox is built
+    without retrieve_top_k_cap so the cap-rejection event class can never
+    fire; caps live in the backend identities/clamps."""
     _events, queries, manifest, _bytes = runner.load_workload(mini_workload)
     captured = {}
 
@@ -1156,9 +1160,66 @@ def test_run_policy_episode_never_mutates_presented_schema(mini_workload, monkey
                                     output_tokens=runner.OUTPUT_TOKENS),
         query_at=QUERY_AT, summarizer_identity=None, ingestion={})
     assert row["failure"] == "Sentinel: short-circuit after kwargs capture"
-    assert "tool_top_k_max" not in captured  # the deleted defect kwarg
-    assert captured["toolbox"].retrieve_top_k_cap == runner.PRESENTED_TOP_K_CAP
+    assert "tool_top_k_max" not in captured  # the deleted attempt-1 defect kwarg
+    assert captured["toolbox"].retrieve_top_k_cap is None  # the attempt-2 catch-22
     assert captured["consumer_profile"] == runner.CONSUMER_PROFILE
+
+
+def test_cap_enforcement_kwarg_stays_deleted_regression_pin():
+    """Grep-level pin: the bridge cap-enforcement kwarg never returns to the
+    runner's episode path (its rejection event is illegitimate to the frozen
+    validator without a schema-mutating declared cap)."""
+    source = Path(runner.__file__).read_text(encoding="utf-8")
+    assert "retrieve_top_k_cap=" not in source
+
+
+def test_top_k_10_request_completes_both_arms(mini_workload, tmp_path):
+    """The attempt-2 catch-22, green both ways: the policy requests the
+    presented schema maximum top_k=10 and every episode COMPLETES (no
+    cap-rejection event exists to trip the frozen validator). The RAG arm's
+    backend clamps to its declared frozen cap 8; the lattice arm executes the
+    full 10 (its gist-first serving plan fills the request; presented record
+    payloads stay budget-bound — a declared backend property, not a cap).
+    Both caps are declared in the backend identities and the
+    requested-vs-executed split is visible in the dispatch records."""
+    _events, queries, manifest, _bytes = runner.load_workload(mini_workload)
+    actions = []
+    for query in queries:
+        for _arm in runner.ARMS:
+            actions.append(tool(query=query["question"], top_k=10))
+            actions.append(answer_with_truth(query))
+    matrix = run_mini(mini_workload, tmp_path,
+                      consumer=Qwen3MatrixConsumer(actions))
+    assert len(matrix["rows"]) == 2 * manifest["query_count"]
+    for row in matrix["rows"]:
+        assert row["failure"] is None, row
+        assert row["terminal_status"] == "completed", row["query_id"]
+        # The presented cap is the canonical schema maximum on both arms.
+        assert row["retrieve_top_k_cap"] == runner.PRESENTED_TOP_K_CAP == 10
+        primary = row["retrievals"][0]
+        assert primary["requested_top_k"] == 10
+        if row["arm"] == "rag":
+            assert row["backend"]["top_k_cap"] == runner.RAG_TOP_K_CAP == 8
+            assert primary["top_k"] == 8  # clamped at the backend, declared
+            assert len(primary["items"]) <= 8  # the clamp is the whole cap story
+        else:
+            assert row["backend"]["top_k_cap"] == 10
+            assert primary["top_k"] == 10  # lattice executes the full request
+        # Requested-vs-executed visibility survives in the parity digest path:
+        # the presented model_result carries the model's requested top_k.
+        assert row["return_parity_digest"]
+    # Served-count differences are backend properties, visible in the rows:
+    # RAG presented exactly its declared cap wherever the scope holds more
+    # current-view records than the cap (cold_gist/conflict_preservation)...
+    rag_rich = [r for r in matrix["rows"] if r["arm"] == "rag"
+                and r["class"] in ("cold_gist", "conflict_preservation")]
+    assert rag_rich and all(len(r["retrievals"][0]["items"]) == 8 for r in rag_rich)
+    # ...while the lattice arm's gist-first serving plan fills the full
+    # requested top_k=10 (presented record payloads stay budget-bound — the
+    # declared gist-first behavior, not a cap).
+    lattice_cp = next(r for r in matrix["rows"]
+                      if r["arm"] == "lattice" and r["query_id"] == f"{PREFIX}cp_000")
+    assert len(lattice_cp["retrievals"][0]["serving"]["items"]) == 10
 
 
 def test_schema_cap_kwarg_stays_deleted_regression_pin():

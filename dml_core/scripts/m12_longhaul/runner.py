@@ -60,6 +60,7 @@ from daystrom_dml import utils
 from daystrom_dml.contracts.agent_episode import (
     EXECUTION_PROTOCOL_V2,
     QWEN3_SFT_V1_CONSUMER_PROFILE,
+    episode_tool_definitions,
 )
 from daystrom_dml.contracts.profile import PROFILE_ID
 from daystrom_dml.services.agent_episode import EpisodeLimits, run_episode_with_test_dependencies
@@ -117,16 +118,25 @@ DEVELOPMENT_RUNTIME_LABEL = "development-x86-20261204"
 CHECKPOINT_LABEL = "development-m10-candidate-v5-20261113"
 ADAPTER_SHA256 = "af23908a92d6b9169ae339fedbcd4573bf83b56ff87c3be57edc50336ae5408c"
 
-# The frozen retrieve schema's own maximum is 10 and is NEVER mutated: the
-# presented schema is the canonical pinned one that both SFT consumers
-# byte-pin in source_order_request (the M8 transport-native lesson, 5a2eb5c;
-# M12 attempt-1 root cause 2026-12-11). The declared per-episode cap 8 (the
-# RAG baseline's frozen limit) is enforced one layer down by
-# SelectedProfileEpisodeTools as a proven no-dispatch validation rejection
-# with model feedback — never a silent clamp, never a schema rewrite — so
-# both arms face the identical ceiling by construction (contract section 5.1
-# "model schema cap is 8").
-PRESENTED_TOP_K_CAP = 8
+# The frozen retrieve schema's own maximum (10) is the presented cap and is
+# NEVER mutated: the presented schema is the canonical pinned one that both
+# SFT consumers byte-pin in source_order_request (the M8 transport-native
+# lesson, 5a2eb5c; M12 attempt-1 root cause 2026-12-11). The episode toolbox
+# is constructed WITHOUT a bridge cap: a cap-rejection feedback event is
+# illegitimate to the frozen validator unless the episode-start envelope
+# declares a schema-level cap, and declaring one mutates the pinned schema —
+# a catch-22 (attempt-2 root cause 2026-12-12). The cap therefore lives ONLY
+# in the backends, exactly the M8 transport-native pattern: each backend
+# clamps to its own declared limit (RAG 8, the baseline's frozen limit;
+# lattice serves the full presented maximum) and declares it in the backend
+# identity; requested-vs-executed top_k is visible in the dispatch records
+# and the return_parity_digest. The value is DERIVED from the canonical
+# schema so a schema drift fails closed here rather than at the consumer pin.
+PRESENTED_TOP_K_CAP = next(
+    definition["function"]["parameters"]["properties"]["top_k"]["maximum"]
+    for definition in episode_tool_definitions()
+    if definition["function"]["name"] == "retrieve"
+)
 RAG_TOP_K_CAP = battery.RAG_TOP_K_CAP  # 8, the baseline's frozen limit
 RAG_TOKEN_BUDGET = 2048
 
@@ -692,6 +702,9 @@ class LatticeRetrieveBackend:
             "kind": "dml_lattice_gist_first",
             "embedding_identity": m11.EMBEDDING_IDENTITY,
             "retrieval": "gist_first_with_declared_lineage_drilldown",
+            # Serves the full presented schema maximum; no clamp (the lattice
+            # store has no frozen top_k limit of its own).
+            "top_k_cap": PRESENTED_TOP_K_CAP,
         }
 
     def retrieve_context(self, query, *, top_k, as_of, tenant_id, client_id,
@@ -700,7 +713,8 @@ class LatticeRetrieveBackend:
                  "session_id": session_id, "instance_id": instance_id}
         primary = self._adapter.retrieve_context(query, top_k=top_k, as_of=as_of, **scope)
         self.dispatches.append({
-            "via": "primary", "query": query, "top_k": top_k,
+            "via": "primary", "query": query, "requested_top_k": top_k,
+            "top_k": top_k,
             "items": [item.get("id") for item in primary.get("items") or []],
             "serving": primary.get("serving"), "read_split": _read_split(primary.get("cost")),
         })
@@ -715,7 +729,8 @@ class LatticeRetrieveBackend:
                              if item.get("id") not in seen]
             seen.update(item.get("id") for item in history_items)
             self.dispatches.append({
-                "via": "history", "query": drill_prompt, "top_k": history.get("top_k"),
+                "via": "history", "query": drill_prompt,
+                "requested_top_k": None, "top_k": history.get("top_k"),
                 "items": [item.get("id") for item in history.get("items") or []],
                 "serving": history.get("serving"),
                 "read_split": _read_split(history.get("cost")),
@@ -734,7 +749,8 @@ class LatticeRetrieveBackend:
                     seen.add(record["id"])
                     lineage_entries.append(record)
             self.dispatches.append({
-                "via": "lineage", "query": None, "top_k": None,
+                "via": "lineage", "query": None, "requested_top_k": None,
+                "top_k": None,
                 "items": [entry["id"] for entry in lineage_entries],
                 "serving": None,
                 "read_split": {
@@ -754,7 +770,12 @@ class RagRetrieveBackend:
 
     Ranking, cutoff, and the correction-aware current view are the baseline's
     own; the policy's top_k binds subject to the declared frozen cap 8
-    (contract section 5.3). No synthetic lineage expansion.
+    (contract section 5.3), applied HERE as a clamp — the M8 transport-native
+    pattern: the bridge carries no cap-enforcement (a cap-rejection feedback
+    event is illegitimate to the frozen validator without a schema-mutating
+    declared cap), so the clamp is the cap mechanism, declared in the backend
+    identity and visible per dispatch as requested-vs-executed top_k. No
+    synthetic lineage expansion.
     """
 
     production_profile_id = PROFILE_ID
@@ -789,7 +810,8 @@ class RagRetrieveBackend:
         items = [battery._rag_item(self._records[envelope["record_id"]])
                  for envelope in evidence.records]
         self.dispatches.append({
-            "via": "flood", "query": query, "top_k": effective_top_k,
+            "via": "flood", "query": query, "requested_top_k": top_k,
+            "top_k": effective_top_k,
             "items": [item["id"] for item in items],
             "serving": None,
             "read_split": {
@@ -907,7 +929,10 @@ def run_policy_episode(query: dict, arm: str, *, backend, seed_receipts,
             allowed_tools=control.ALLOWED_TOOLS,
             effective_time=float(query_at),
             execution_protocol=EXECUTION_PROTOCOL_V2,
-            retrieve_top_k_cap=PRESENTED_TOP_K_CAP,
+            # No retrieve_top_k_cap: a bridge cap-rejection is illegitimate
+            # to the frozen validator without a schema-mutating declared cap
+            # (the attempt-2 catch-22). The cap is a backend property
+            # (declared in backend.identity, clamped in retrieve_context).
         )
         identity = getattr(consumer, "identity", None)
         row["runtime_identity"] = getattr(identity, "runtime_identity", None)
