@@ -10,7 +10,11 @@ accepts the exact request shape dispatched by
 and answers with the station response shape::
 
     {"text": str, "input_tokens": int | None,
-     "output_tokens": int | None, "usage_source": "consumer" | "unknown"}
+     "output_tokens": int | None, "usage_source": "consumer" | "unknown",
+     "template_sha256": str}
+
+``template_sha256`` attributes every served summarization to the exact pinned
+prompt template that produced it (the v1 or v2 module constant).
 
 The summary is produced by the local vllm-small OpenAI-compatible endpoint
 with a deterministic sampler (temperature 0, seeded when the sampler pins a
@@ -20,8 +24,10 @@ the upstream omits or malforms usage, the station reports unknown usage —
 ``None`` counts and ``usage_source != "consumer"`` — and never fabricates,
 recounts, or estimates a token value.
 
-The prompt template is a pinned module constant; the station config must
-carry it verbatim and the identity block must pin its sha256.  The config
+The prompt template is one of two pinned module constants (v1, sealed
+evidence history; v2, the M13 canonical-fact preservation contract); the
+station config must carry one verbatim and the identity block must pin its
+sha256.  The config
 shape is the contract's closed shape (``schema_version``, ``endpoint``,
 ``timeout_seconds``, ``prompt_template``, ``identity``) and is validated at
 load; construction performs no network dispatch — the upstream is contacted
@@ -61,16 +67,69 @@ STATION_TRANSPORT = "station-json-http-v1"
 USAGE_SOURCE_CONSUMER = "consumer"
 USAGE_SOURCE_UNKNOWN = "unknown"
 
-#: The one pinned prompt template.  The lattice-facing client formats this
+#: The pinned prompt templates.  The lattice-facing client formats the
 #: template before dispatch, so the station receives the formatted text; the
 #: pin exists so the config, the identity block, and the served behaviour
 #: cannot silently diverge.  Fields are limited to {text} and {max_len}.
+#:
+#: v1 is sealed evidence history (M12 attempt-3; its failures are decomposed
+#: in docs/m13-gist-failure-exemplars-2026-12-12.md).  v2 carries the M13
+#: compaction contract (charter amendment 1): lossless facts, lossy prose.
 PROMPT_TEMPLATE = (
     "Summarize the following text into a faithful gist of at most {max_len} "
     "words. Preserve every named entity, value, date, and their "
     "relationships; omit only redundancy.\n\n{text}"
 )
 PROMPT_TEMPLATE_SHA256 = hashlib.sha256(PROMPT_TEMPLATE.encode("utf-8")).hexdigest()
+
+#: v2 — the canonical-fact preservation contract.  Every ``X is <value>.``
+#: fact statement (unit-bearing values included) must survive verbatim and
+#: terminal: terminal in its own sentence (no elaboration after the value —
+#: the M1 restructure defect) and terminal in the gist (no sentence may
+#: follow it — the M2 tail-partition defect, since the frozen verifier
+#: partitions the whole record text at its final `` is ``).  Wording tuned
+#: against the live qwen3-4b endpoint (temp 0): copy-with-label language
+#: prevents the recapitalization/restructure drift, and the worked example
+#: with a non-compliant contrast is what makes the model drop trailing
+#: prose; reordering instructions alone are ignored by this model.
+PROMPT_TEMPLATE_V2 = (
+    "Summarize the following text into a faithful gist of at most {max_len} "
+    "words, as a single compact paragraph with this structure: first at most "
+    "one short context sentence, then the source's fact statements as the "
+    "gist's final sentences. Compress even when the whole source fits within "
+    "{max_len} words: the required structure matters more than keeping "
+    "material, and dropping trailing material is required, never a mistake.\n"
+    "Rules:\n"
+    "1. A fact statement is a sentence of the form \"X is <value>.\" where "
+    "the value is a name, number, date, or unit-bearing quantity. Copy every "
+    "fact statement character for character, keeping any record label (a "
+    "heading ending in a colon) that precedes it. Never rephrase, merge, "
+    "reorder, recapitalize, or restructure a fact statement, and never add "
+    "anything after the value: it must end immediately after the value with "
+    "a period.\n"
+    "2. Delete every sentence the source places after its last fact "
+    "statement; do not keep it, do not rewrite it. No sentence may come "
+    "after the copied fact statements. A downstream citation check reads "
+    "only the gist's final \" is <value>.\" statement, so any trailing "
+    "sentence breaks the gist.\n"
+    "3. Introduce no new facts, values, entities, or explanations of what a "
+    "value means.\n"
+    "Example. Source: \"Log entry zephyr-1: the service ceiling for the "
+    "Kestrel-2 glider is 6400 meters. The rating follows a spar "
+    "reinforcement completed in autumn.\" Compliant gist: \"Log entry "
+    "zephyr-1: the service ceiling for the Kestrel-2 glider is 6400 "
+    "meters.\" Non-compliant gist: \"Log entry zephyr-1: the service ceiling "
+    "for the Kestrel-2 glider is 6400 meters. The rating follows a spar "
+    "reinforcement.\" -- wrong, because a sentence follows the fact "
+    "statement. Never copy entities from this example into the gist.\n\n"
+    "{text}"
+)
+PROMPT_TEMPLATE_V2_SHA256 = hashlib.sha256(PROMPT_TEMPLATE_V2.encode("utf-8")).hexdigest()
+
+#: The station accepts either pinned template at config-validation; the
+#: served template's sha256 is recorded per call so every summarization is
+#: attributable to the exact template that produced it.
+PINNED_TEMPLATES = (PROMPT_TEMPLATE, PROMPT_TEMPLATE_V2)
 
 _MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 _MAX_REQUEST_BYTES = 16 * 1024 * 1024
@@ -150,8 +209,9 @@ def validate_station_config(config: object) -> dict[str, Any]:
 
     ``endpoint`` is the station's own published URL as consumed by A's
     ``build_summarizer``; the station validates it but dispatches to the
-    upstream given on the command line.  The prompt template must be the
-    pinned module constant and the identity must pin its sha256.
+    upstream given on the command line.  The prompt template must be one of
+    the pinned module constants (v1 or v2) and the identity must pin the
+    sha256 of the template actually configured.
     """
 
     if not isinstance(config, dict) or set(config) != _CONFIG_KEYS:
@@ -178,15 +238,17 @@ def validate_station_config(config: object) -> dict[str, Any]:
     if type(template) is not str or not template.strip():
         raise ConfigError("station prompt template must be a nonempty string")
     _check_template_fields(template)
-    if template != PROMPT_TEMPLATE:
-        raise ConfigError("station prompt template is not the pinned constant")
+    if template not in PINNED_TEMPLATES:
+        raise ConfigError("station prompt template is not a pinned constant")
     identity = _validate_identity(config["identity"])
-    if identity["prompt_template_sha256"] != PROMPT_TEMPLATE_SHA256:
+    template_sha256 = hashlib.sha256(template.encode("utf-8")).hexdigest()
+    if identity["prompt_template_sha256"] != template_sha256:
         raise ConfigError("station prompt template digest mismatch")
     return {
         "endpoint": endpoint,
         "timeout_seconds": timeout,
         "prompt_template": template,
+        "template_sha256": template_sha256,
         "identity": identity,
     }
 
@@ -239,6 +301,9 @@ class Station:
         self._config = config
         self._identity = config["identity"]
         self._timeout = config["timeout_seconds"]
+        self._template_sha256 = config.get("template_sha256") or hashlib.sha256(
+            config["prompt_template"].encode("utf-8")
+        ).hexdigest()
         self._chat_url = upstream.rstrip("/") + "/chat/completions"
 
     @property
@@ -310,6 +375,7 @@ class Station:
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
             "usage_source": usage_source,
+            "template_sha256": self._template_sha256,
         }
 
 

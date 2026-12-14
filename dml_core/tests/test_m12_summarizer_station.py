@@ -247,6 +247,7 @@ def test_round_trip_reports_consumer_usage(station_server):
         "input_tokens": 42,
         "output_tokens": 9,
         "usage_source": "consumer",
+        "template_sha256": st.PROMPT_TEMPLATE_SHA256,
     }
     # The upstream saw the deterministic sampler and the pinned model id.
     (upstream_request,) = mock.requests
@@ -347,3 +348,132 @@ def test_identity_endpoint_serves_the_pinned_block(station_server):
         identity = json.loads(response.read().decode("utf-8"))
     assert identity == _identity()
     assert identity["prompt_template_sha256"] == st.PROMPT_TEMPLATE_SHA256
+
+# --- M13: the v2 canonical-fact preservation template --------------------------------
+
+
+def _v2_config_dict(**overrides):
+    config = _config_dict(
+        prompt_template=st.PROMPT_TEMPLATE_V2,
+        identity=_identity(prompt_template_sha256=st.PROMPT_TEMPLATE_V2_SHA256),
+    )
+    config.update(overrides)
+    return config
+
+
+def test_v2_template_is_pinned_and_well_formed():
+    # The sha constant cannot drift from the template text.
+    assert st.PROMPT_TEMPLATE_V2_SHA256 == hashlib.sha256(
+        st.PROMPT_TEMPLATE_V2.encode("utf-8")
+    ).hexdigest()
+    assert st.PROMPT_TEMPLATE_V2 != st.PROMPT_TEMPLATE
+    assert set(st.PINNED_TEMPLATES) == {st.PROMPT_TEMPLATE, st.PROMPT_TEMPLATE_V2}
+    # The v1 template and its sha stay pinned (sealed evidence history).
+    assert st.PROMPT_TEMPLATE in st.PINNED_TEMPLATES
+    # Fields stay limited to {text} and {max_len}; the template formats cleanly.
+    st._check_template_fields(st.PROMPT_TEMPLATE_V2)
+    assert "{text}" in st.PROMPT_TEMPLATE_V2.format(text="{text}", max_len=64)
+
+
+def test_v2_template_declares_the_canonical_preservation_contract():
+    template = st.PROMPT_TEMPLATE_V2
+    # Verbatim (character-for-character) copying of `X is <value>.` statements.
+    assert "character for character" in template
+    assert "X is <value>." in template
+    # Unit-bearing values are explicitly in scope.
+    assert "unit-bearing" in template
+    # Terminal in the sentence: no trailing elaboration after the value (M1).
+    assert "end immediately after the value" in template
+    # Terminal in the gist: no sentence may follow the fact statements (M2).
+    assert "No sentence may come after the copied fact statements" in template
+    assert "gist's final sentences" in template
+    # Lossy prose, lossless facts: compression is mandated, no new facts.
+    assert "Compress even when" in template
+    assert "no new facts" in template
+    # Single compact paragraph.
+    assert "single compact paragraph" in template
+
+
+def test_v2_contract_shape_against_the_frozen_verifier():
+    # The frozen status_value rule (scripts.m8_battery.verifiers) admits a
+    # record iff its whole-text final ` is ` partition tail is the value.  A
+    # gist complying with the v2 contract (canonical sentence verbatim and
+    # terminal in the gist) is admissible; the measured M1/M2 shapes are not.
+    from scripts.m8_battery.verifiers import status_value
+
+    claim = {"key": "k", "value": "31 merek"}
+    compliant = "Short context sentence. The reserved span for Dunnavax Cairn is 31 merek."
+    assert status_value(claim, {"text": compliant})
+    # M1: the fact restructured off the canonical ` is <value>.` form.
+    m1 = "The Frost index designates a reserved span of 31 merek for Dunnavax Cairn."
+    assert not status_value(claim, {"text": m1})
+    # M1 comma-splice: elaboration follows the value inside the sentence.
+    m1_splice = "The Frost index for Dunnavax-3 is 31 merek, indicating the reserved span."
+    assert not status_value(claim, {"text": m1_splice})
+    # M2: the canonical sentence is present verbatim, but trailing elaboration
+    # sentences move the whole-text tail partition off the value.
+    m2 = (
+        "The reserved span for Dunnavax Cairn is 31 merek. "
+        "This value defines the allocated duration of the cairn."
+    )
+    assert not status_value(claim, {"text": m2})
+
+
+def test_dual_template_acceptance_at_config_validation(tmp_path):
+    # v1 remains accepted unchanged (evidence history).
+    v1 = st.load_station_config(str(_write_config(tmp_path)))
+    assert v1["prompt_template"] == st.PROMPT_TEMPLATE
+    assert v1["template_sha256"] == st.PROMPT_TEMPLATE_SHA256
+    # v2 is accepted with its own sha.
+    path = tmp_path / "station-v2.json"
+    path.write_text(json.dumps(_v2_config_dict()), encoding="utf-8")
+    v2 = st.load_station_config(str(path))
+    assert v2["prompt_template"] == st.PROMPT_TEMPLATE_V2
+    assert v2["template_sha256"] == st.PROMPT_TEMPLATE_V2_SHA256
+    # The v2 config also validates under A's client builder with no dispatch.
+    summarizer = m.build_summarizer(path)
+    assert summarizer.identity["prompt_template_sha256"] == st.PROMPT_TEMPLATE_V2_SHA256
+    # Cross-pinned sha (v2 template, v1 digest) is rejected.
+    with pytest.raises(st.ConfigError):
+        st.validate_station_config(
+            _v2_config_dict(identity=_identity(prompt_template_sha256=st.PROMPT_TEMPLATE_SHA256))
+        )
+
+
+def test_per_call_template_attribution(station_server):
+    # Every summarization response records the sha of the template that
+    # served it, for both pinned templates.
+    v1_server, _ = station_server()
+    status, decoded = _post(_station_url(v1_server) + "/summarize", _station_request())
+    assert status == 200
+    assert decoded["template_sha256"] == st.PROMPT_TEMPLATE_SHA256
+
+    v2_server, _ = station_server(config=_v2_config_dict())
+    status, decoded = _post(_station_url(v2_server) + "/summarize", _station_request())
+    assert status == 200
+    assert decoded["template_sha256"] == st.PROMPT_TEMPLATE_V2_SHA256
+    # The v2 station's identity block pins the v2 sha too.
+    with http.urlopen(_station_url(v2_server) + "/identity", timeout=10) as response:
+        identity = json.loads(response.read().decode("utf-8"))
+    assert identity["prompt_template_sha256"] == st.PROMPT_TEMPLATE_V2_SHA256
+
+
+def test_v2_station_usage_accounting_unchanged(station_server):
+    # Unknown usage stays unknown under v2; the template change does not
+    # touch the metering discipline.
+    def responder(request):
+        payload = _completion()[1]
+        payload.pop("usage")
+        return 200, payload
+
+    server, _mock = station_server(responder, config=_v2_config_dict())
+    status, decoded = _post(_station_url(server) + "/summarize", _station_request())
+    assert status == 200
+    assert decoded["input_tokens"] is None
+    assert decoded["output_tokens"] is None
+    assert decoded["usage_source"] == "unknown"
+    assert decoded["template_sha256"] == st.PROMPT_TEMPLATE_V2_SHA256
+    config = _v2_config_dict(endpoint=_station_url(server) + "/summarize")
+    summarizer = m.ConsumerReportedSummarizer(m._StationTransport(config), identity=config["identity"])
+    assert summarizer.summarize("record body") == "a gist"
+    assert summarizer.last_usage is None
