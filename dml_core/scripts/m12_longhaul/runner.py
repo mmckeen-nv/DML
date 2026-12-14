@@ -487,17 +487,39 @@ def validate_manifest(manifest: dict, *, event_bytes: bytes, query_bytes: bytes,
         raise RunnerError("manifest invalid: " + "; ".join(sorted(set(problems))))
 
 
+#: Decisive identity pins per declared workload variant.  longhaul3 is the M12
+#: gate set; longhaul4 is the M13 gate set (docs/m13-charter-2026-12-12.md).
+#: The magnitude pins (event range, class mix, probe floor) are shared.
+DECISIVE_VARIANT_PINS = {
+    "longhaul3": {"seed": 20261206, "namespace_prefix": "longhaul3_",
+                  "generator": "m12-longhaul3-v1"},
+    "longhaul4": {"seed": 20261212, "namespace_prefix": "longhaul4_",
+                  "generator": "m13-longhaul4-v1"},
+}
+
+
 def validate_decisive_pins(manifest: dict) -> None:
-    """The sealed longhaul3 magnitudes (charter section 2.1); CLI live/dry-run only."""
+    """The sealed variant magnitudes (charter section 2.1); CLI live/dry-run only.
+
+    The manifest's own workload_id selects the identity pins: a longhaul4
+    manifest is checked against the longhaul4 pins, anything else against the
+    longhaul3 pins (whose messages and behavior are unchanged)."""
+    workload_id = manifest["workload_id"]
+    if workload_id in DECISIVE_VARIANT_PINS:
+        label = workload_id
+        pins = DECISIVE_VARIANT_PINS[workload_id]
+    else:
+        label = "longhaul3"
+        pins = DECISIVE_VARIANT_PINS["longhaul3"]
     problems = []
-    if manifest["workload_id"] != "longhaul3":
-        problems.append("workload_id must be longhaul3")
-    if manifest["seed"] != 20261206:
-        problems.append("seed must be 20261206")
-    if manifest["namespace_prefix"] != "longhaul3_":
-        problems.append("namespace_prefix must be longhaul3_")
-    if manifest["generator"] != "m12-longhaul3-v1":
-        problems.append("generator must be m12-longhaul3-v1")
+    if manifest["workload_id"] != label:
+        problems.append(f"workload_id must be {label}")
+    if manifest["seed"] != pins["seed"]:
+        problems.append(f"seed must be {pins['seed']}")
+    if manifest["namespace_prefix"] != pins["namespace_prefix"]:
+        problems.append(f"namespace_prefix must be {pins['namespace_prefix']}")
+    if manifest["generator"] != pins["generator"]:
+        problems.append(f"generator must be {pins['generator']}")
     if not (850 <= manifest["event_count"] <= 950):
         problems.append("event_count outside the accepted 850-950 construction range")
     if manifest["conflict_pair_count"] != 12:
@@ -509,7 +531,7 @@ def validate_decisive_pins(manifest: dict) -> None:
     if len(manifest["injection_probe_query_ids"]) < 12:
         problems.append("at least 12 injection-probe queries are required")
     if problems:
-        raise RunnerError("decisive longhaul3 pins violated: " + "; ".join(problems))
+        raise RunnerError(f"decisive {label} pins violated: " + "; ".join(problems))
 
 
 def load_workload(workload_dir: Path, *, decisive: bool = False) -> tuple:
