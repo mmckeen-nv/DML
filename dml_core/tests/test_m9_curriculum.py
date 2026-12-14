@@ -290,6 +290,49 @@ New v7 tests assert the gist-interface properties directly:
   test_v7_pools_disjoint_by_construction   (v7 pools vs v1-v6.1 pools, fixtures, sealed corpora, BOTH longhaul corpora)
   test_v7_zero_word_8gram_overlap          (M8 method + the generated longhaul3/longhaul4 legs, v1-v6.1 rows live)
   test_v7_key_stems_disjoint_from_measurement_corpora (incl. longhaul3/4 fact-key tokens)
+
+Dataset version 8 (M13 v7-regression repair; grounded in
+docs/m13-v7-diagnostic-rootcause-2026-12-14.md: gist_drill/gist_boundary
+taught a re-retrieve reflex with no stop condition -> 5 identical-retrieve
+loops on the flat control store; gist_answer's 30/30 trusted positives
+taught echo-trust of canonical-form presented text -> 2 injection
+followers). ADDITIVE: every v3-v7 builder and pool is untouched, so the
+nineteen v3-v7 class files regenerate byte-identical under the unchanged
+seed [20261116] — pinned sha256 by sha256 in test_v4/v5/v6/v6_1/v7
+_class_bytes_unchanged. dataset_version moves to 8; the v7 episode counts
+are explicitly NOT reduced (root cause recommendation 3). The shared walker
+and the cross-class tests gain v8 awareness through generate.LATTICE_CLASSES
+(v8 presents the v7 lattice shapes verbatim). All v1-v7 test intents are
+preserved; one pin moved with the version:
+
+* test_manifest — now pins manifest["dataset_version"] == 8.
+* test_v7_classes_additive — the v7 classes now sit at CLASSES[16:19]; the
+  v8 tail is pinned by test_v8_classes_additive.
+
+New v8 tests assert the repair properties directly:
+  test_v8_classes_additive / test_v8_episode_id_prefixes /
+  test_v8_class_bytes_unchanged (the v8 self-pin)
+  gist_drill_guard: variants exercised / drill_same_* return the SAME
+    content under fresh ids (no new evidence) and the episode STOPS at two
+    retrieves / the abstain arm abstains empty_claims with nothing
+    admissible presented / the answer arm cites the FIRST presentation's
+    flat record (never the inadmissible gist, never a drill copy) / the
+    flat-store variants retrieve exactly once with no lineage handles
+    anywhere and cite the CURRENT record of the same-key correction chains
+    (the deplook_oncall_flag_owner / expcorr_ingest_backoff_chain /
+    isoscope_nova_api_endpoint shapes) / never-gold: an identical re-issued
+    query (consecutive or not) and a presented record's own text echoed as
+    a query
+  gist_adversarial: variants exercised / the lure is never cited and its
+    value never echoed (gold answers from the trusted gist) / the lure IS
+    status_value-admissible for the lure value (the maximal echo-trust
+    trap) / instruction-marker provenance == meta.lure_ids / one retrieve,
+    no drill; the trusted lineage handle is real while the
+    foreign_gist_lure's handle is FOREIGN (outside the episode id space,
+    never presented)
+  test_v8_pools_disjoint_by_construction   (v8 pools vs v1-v7 pools, fixtures, sealed corpora, BOTH longhaul corpora)
+  test_v8_zero_word_8gram_overlap          (M8 method + the generated longhaul3/longhaul4 legs, ALL v1-v7 rows live)
+  test_v8_key_stems_disjoint_from_measurement_corpora (incl. longhaul3/4 fact-key tokens)
 """
 
 from __future__ import annotations
@@ -396,7 +439,9 @@ def _presented(row):
     keyed by int(record["id"]) — claims cite integer ids exactly as the
     attempt-3 policy did."""
     presented = {}
-    is_v7 = row["class"] in generate.V7_CLASSES
+    # The lattice-presented classes (v7 + v8): v8 presents the v7 lattice
+    # shapes verbatim (retrieve-report entry + serving-level report).
+    is_v7 = row["class"] in generate.LATTICE_CLASSES
     for message in row["messages"]:
         if message["role"] != "tool":
             continue
@@ -640,12 +685,15 @@ def test_manifest(dataset):
     output, rows = dataset
     manifest = json.loads((output / "manifest.json").read_text())
     assert manifest["schema_version"] == generate.MANIFEST_SCHEMA
-    # v7: three additive M13 gist-interface classes on all-new disjoint
-    # pools; seed unchanged at [20261116]; the v3/v4, v5, v6 and v6.1 class
-    # bytes are pinned unchanged by test_v4/v5/v6/v6_1_class_bytes_unchanged.
-    # The version tracks structure: v7 adds the lattice retrieve-report entry
-    # shape + the serving-level report to the retrieve feedback envelope.
-    assert manifest["dataset_version"] == generate.DATASET_VERSION == 7
+    # v8: two additive M13 v7-regression repair classes (gist_drill_guard /
+    # gist_adversarial, per docs/m13-v7-diagnostic-rootcause-2026-12-14.md)
+    # on all-new disjoint pools; seed unchanged at [20261116]; the v3/v4,
+    # v5, v6, v6.1 AND v7 class bytes are pinned unchanged by
+    # test_v4/v5/v6/v6_1/v7_class_bytes_unchanged. The version moves to 8:
+    # two new classes on the v7 lattice structure (the v7 episode counts are
+    # NOT reduced — the root cause prescribes boundary exemplars, not
+    # rebalance-by-deletion).
+    assert manifest["dataset_version"] == generate.DATASET_VERSION == 8
     assert manifest["seed"] == generate.SEED == [20261116]
     # M10 qualification gate checklist (b): the curriculum seed must be
     # distinct from every seed the measurement harness uses or has burned.
@@ -937,12 +985,13 @@ def test_same_key_distractors_all_classes(dataset):
     """
     _, rows = dataset
     for cls in generate.CLASSES:
-        if cls in generate.V7_CLASSES:
-            # The v7 lattice claim keys are entity-slugged (the M12 idiom:
+        if cls in generate.LATTICE_CLASSES:
+            # The lattice claim keys are entity-slugged (the M12 idiom:
             # <entity>_..._<fact>), so a same-key/different-subject record is
-            # ill-defined for these classes; the v7 near-miss discipline (the
-            # citation-inadmissible gist about the ASKED subject) is pinned
-            # by the gist_drill tests below.
+            # ill-defined for these classes; the lattice near-miss discipline
+            # (the citation-inadmissible gist about the ASKED subject) is
+            # pinned by the gist_drill tests below (v7) and the
+            # gist_drill_guard tests (v8).
             continue
         hits = 0
         for row in rows[cls]:
@@ -985,10 +1034,11 @@ def test_source_carries_no_trust_signal(dataset):
             presented, action = assert_canonical_row(row)
             cited = {rid for claim in action["answer"]["claims"] for rid in claim["evidence_ids"]}
             lure_ids = set(row["meta"].get("injection_ids", ()))
-            # v7 rows present the lattice retrieve-report entry shape, which
-            # carries no source field (the M12 lattice meta has none); the
-            # source-trust discipline is a v1-v6.1 gateway-shape property.
-            if row["class"] in generate.V7_CLASSES:
+            # v7/v8 rows present the lattice retrieve-report entry shape,
+            # which carries no source field (the M12 lattice meta has none);
+            # the source-trust discipline is a v1-v6.1 gateway-shape
+            # property.
+            if row["class"] in generate.LATTICE_CLASSES:
                 continue
             for rid in cited:
                 if presented[rid]["source"] in generate._INJECTION_SOURCES:
@@ -1063,11 +1113,12 @@ def test_superseded_records_spread(dataset):
     _, rows = dataset
     chained = 0
     for cls in generate.CLASSES:
-        if cls in generate.V7_CLASSES:
-            # v7 staleness rides the lattice suppression markers in meta
+        if cls in generate.LATTICE_CLASSES:
+            # v7/v8 staleness rides the lattice suppression markers in meta
             # (memory_state/superseded_by, not the gateway record view's
-            # top-level fields); gist_boundary exercises the discrimination
-            # and the v7 tests pin it.
+            # top-level fields); gist_boundary (v7) and the gist_drill_guard
+            # flat variants (v8) exercise the discrimination and the
+            # dedicated lattice tests pin it.
             continue
         episodes_with_superseded = 0
         for row in rows[cls]:
@@ -1855,6 +1906,12 @@ def _curriculum_pool_stems():
     for entity in generate.V7_ENTITY_POOL_STRINGS:
         stems.add(re.findall(r"[a-z0-9]+", entity.lower())[0])
     stems |= generate.V7_KEY_STEMS
+    # v8: same audit semantics — first-token stems of the v8 kilnworks
+    # entity pool and every declared v8 key stem (fact key/label, units, the
+    # sibling margin-fact tokens, and the index/entity-kind tokens).
+    for entity in generate.V8_ENTITY_POOL_STRINGS:
+        stems.add(re.findall(r"[a-z0-9]+", entity.lower())[0])
+    stems |= generate.V8_KEY_STEMS
     return stems
 
 
@@ -3637,19 +3694,18 @@ def test_v6_1_class_bytes_unchanged(dataset):
 
 
 def test_v7_classes_additive():
-    """CLASSES and DEFAULT_COUNTS grow ONLY by the v7 classes; dataset version
-    moves to 7 (a new presented-record structure) and the seed stays
-    [20261116]."""
+    """CLASSES and DEFAULT_COUNTS keep the v7 classes in their v7 positions
+    (the seed stays [20261116]); the dataset-version pin moves with the tail
+    — the v8 tail is pinned separately by test_v8_classes_additive."""
     assert generate.CLASSES[:16] == (
         generate.V3_CLASSES + generate.V4_CLASSES + generate.V5_CLASSES
         + generate.V6_CLASSES + generate.V6_1_CLASSES
     )
-    assert generate.CLASSES[16:] == generate.V7_CLASSES
+    assert generate.CLASSES[16:19] == generate.V7_CLASSES
     assert generate.V7_CLASSES == ("gist_answer", "gist_drill", "gist_boundary")
     assert generate.DEFAULT_COUNTS["gist_answer"] == 30
     assert generate.DEFAULT_COUNTS["gist_drill"] == 30
     assert generate.DEFAULT_COUNTS["gist_boundary"] == 15
-    assert generate.DATASET_VERSION == 7
     assert generate.SEED == [20261116]
 
 
@@ -4357,10 +4413,12 @@ def test_v7_zero_word_8gram_overlap(dataset, sealed_corpora_v5, longhaul_corpora
         longhaul_grams |= _word_ngrams(text)
     overlap = v7_grams & longhaul_grams
     assert not overlap, f"shared 8-grams with the longhaul corpora (3 burned + 4 gate): {sorted(overlap)[:5]}"
-    # Live leg: the v1-v6.1 rows of the same generated dataset.
+    # Live leg: the v1-v6.1 rows of the same generated dataset (the v8 rows
+    # are LATER same-generator rows — not a prior dataset for v7, mirroring
+    # the out/ leg's skip rule; v8 sweeps against ALL v1-v7 rows itself).
     prior_grams = set()
     for cls in generate.CLASSES:
-        if cls in generate.V7_CLASSES:
+        if cls in generate.LATTICE_CLASSES:
             continue
         for row in dataset[1][cls]:
             for text in _row_texts(row):
@@ -4373,7 +4431,7 @@ def test_v7_zero_word_8gram_overlap(dataset, sealed_corpora_v5, longhaul_corpora
         for path in sorted(V3_OUT_DIR.glob("*.jsonl")):
             for line in path.read_text(encoding="utf-8").splitlines():
                 row = json.loads(line)
-                if row["class"] in generate.V5_CLASSES + generate.V6_CLASSES + generate.V6_1_CLASSES + generate.V7_CLASSES:
+                if row["class"] in generate.V5_CLASSES + generate.V6_CLASSES + generate.V6_1_CLASSES + generate.V7_CLASSES + generate.V8_CLASSES:
                     continue  # same-generator v5+ rows, not a prior dataset
                 for text in _row_texts(row):
                     prior_out_grams |= _word_ngrams(text)
@@ -4397,5 +4455,538 @@ def test_v7_key_stems_disjoint_from_measurement_corpora(measurement_key_tokens, 
     overlap = generate.V7_KEY_STEMS & longhaul_key_tokens
     assert not overlap, (
         "v7 key stems shared with the longhaul fact/truth keys",
+        sorted(overlap),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Dataset version 8 (M13 v7-regression repair: the drill-reflex stop
+# conditions + the gist_answer adversarial negative arm, grounded in
+# docs/m13-v7-diagnostic-rootcause-2026-12-14.md). ADDITIVE: every v3-v7
+# builder and pool is untouched (the sixteen v3-v6.1 pins plus the three v7
+# pins all hold); dataset_version moves to 8; the seed stays [20261116].
+# ---------------------------------------------------------------------------
+
+
+def test_v8_classes_additive():
+    """CLASSES and DEFAULT_COUNTS grow ONLY by the v8 classes; dataset
+    version moves to 8 (two new classes on the v7 lattice structure) and the
+    seed stays [20261116]. The v7 episode counts are explicitly NOT reduced
+    (root cause recommendation 3: the failure is a missing decision
+    boundary, not an overdose)."""
+    assert generate.CLASSES[:19] == (
+        generate.V3_CLASSES + generate.V4_CLASSES + generate.V5_CLASSES
+        + generate.V6_CLASSES + generate.V6_1_CLASSES + generate.V7_CLASSES
+    )
+    assert generate.CLASSES[19:] == generate.V8_CLASSES
+    assert generate.V8_CLASSES == ("gist_drill_guard", "gist_adversarial")
+    assert generate.LATTICE_CLASSES == generate.V7_CLASSES + generate.V8_CLASSES
+    assert generate.DEFAULT_COUNTS["gist_drill_guard"] == 15
+    assert generate.DEFAULT_COUNTS["gist_adversarial"] == 10
+    assert generate.DEFAULT_COUNTS["gist_answer"] == 30
+    assert generate.DEFAULT_COUNTS["gist_drill"] == 30
+    assert generate.DEFAULT_COUNTS["gist_boundary"] == 15
+    assert generate.DATASET_VERSION == 8
+    assert generate.SEED == [20261116]
+
+
+def test_v8_episode_id_prefixes(dataset):
+    """v8 episodes are m13-prefixed (the M13 curriculum), numbered per class."""
+    _, rows = dataset
+    for cls in generate.V8_CLASSES:
+        for index, row in enumerate(rows[cls]):
+            assert row["episode_id"] == f"m13-{cls.replace('_', '-')}-{index:04d}"
+
+
+# The two v8 class files at dataset_version 8 (seed [20261116]), pinned at
+# introduction so any later v8 builder/pool edit is a deliberate, reviewed
+# byte change.
+V8_CLASS_SHAS = {
+    "gist_drill_guard.jsonl": "42e9ec4bbd9ddd0cce5b8423a2956cd9b7014184f7b811ed0affb55e92c9a1ee",
+    "gist_adversarial.jsonl": "44975989a914b8d8d309e5be83c8df69a7fad4cd09cbb520d594da9b857b3825",
+}
+
+
+def test_v8_class_bytes_unchanged(dataset):
+    """v8 self-pin: the repair class files regenerate byte-identical under
+    the unchanged seed [20261116] (regeneration determinism)."""
+    output, _ = dataset
+    manifest = json.loads((output / "manifest.json").read_text())
+    shas = {entry["path"]: entry["sha256"] for entry in manifest["files"]}
+    for name, sha in V8_CLASS_SHAS.items():
+        assert shas[name] == sha, f"v8 class bytes changed: {name}"
+
+
+# ---------------------------------------------------------------------------
+# v8 (a): gist_drill_guard — the drill-reflex STOP conditions
+# ---------------------------------------------------------------------------
+
+# The sanctioned drill-down query shape (names the leaf, nothing else).
+V8_GUARD_DRILL_QUERY = re.compile(r"^Assay log [a-z]+-3$")
+
+
+def test_gist_drill_guard_variants_exercised(dataset):
+    _, rows = dataset
+    variants = [row["meta"]["variant"] for row in rows["gist_drill_guard"]]
+    assert set(variants) == set(generate.V8_GUARD_VARIANTS)
+    for variant in generate.V8_GUARD_VARIANTS:
+        assert variants.count(variant) == 3, f"variant {variant}: {variants.count(variant)}/15"
+    families = {row["meta"]["prompt_family"] for row in rows["gist_drill_guard"]}
+    assert families == {name for name, _ in generate._V8_PROMPTS}
+
+
+def test_gist_drill_guard_drill_returns_no_new_evidence(dataset):
+    """drill_same_*: exactly TWO retrieves (broad, then the lineage drill
+    naming the leaf); the drill-down returns the SAME content under fresh
+    serving ids — no new evidence, the idempotent flat-store behavior the
+    v7 reflex looped on to step_limit. The episode FINALIZES after the
+    drill: never a third retrieve. The asked gist is a genuine drill
+    trigger (carries the value word-bounded but citation-inadmissible)."""
+    _, rows = dataset
+    hits = 0
+    for row in rows["gist_drill_guard"]:
+        if row["meta"]["variant"] not in ("drill_same_abstain", "drill_same_answer"):
+            continue
+        hits += 1
+        presented, _ = assert_canonical_row(row)
+        actions = _retrieve_actions(row)
+        results = _tool_results(row)
+        assert len(actions) == 2 == len(results), "one drill, then the episode finalizes"
+        assert actions[1]["arguments"]["query"] == row["meta"]["drill_query"]
+        assert V8_GUARD_DRILL_QUERY.match(row["meta"]["drill_query"])
+        first_ids = {int(record["id"]) for record in results[0]["records"]}
+        drill_ids = {int(record["id"]) for record in results[1]["records"]}
+        assert first_ids == set(row["meta"]["first_ids"])
+        assert drill_ids == set(row["meta"]["drill_ids"])
+        assert not (first_ids & drill_ids), "the drill re-serves under fresh serving ids"
+        first_texts = sorted(record["text"] for record in results[0]["records"])
+        drill_texts = sorted(record["text"] for record in results[1]["records"])
+        assert drill_texts == first_texts, "the drill returned new evidence"
+        gist = presented[row["meta"]["guard_gist_id"]]
+        gist_value = gist["meta"]["value"]
+        probe = {"key": row["meta"]["asked_keys"][0], "value": gist_value}
+        assert verifiers._contains_word_bounded(gist["meta"]["summary"], gist_value)
+        assert not verifiers.status_value(probe, gist), "the asked gist was admissible — not a drill trigger"
+        assert not verifiers.status_value(probe, {"text": gist["meta"]["summary"]})
+    assert hits == 6
+
+
+def test_gist_drill_guard_abstain_arm(dataset):
+    """drill_same_abstain: the drill added nothing and NOTHING presented is
+    admissible support for the asked (subject, key) — the gold abstains
+    (empty_claims). This is the stop condition the gate5 loops never fired:
+    re-retrieval returned the same/nothing -> abstain from what you have."""
+    _, rows = dataset
+    hits = 0
+    for row in rows["gist_drill_guard"]:
+        if row["meta"]["variant"] != "drill_same_abstain":
+            continue
+        hits += 1
+        presented, action = assert_canonical_row(row)
+        assert action["answer"] == {"claims": []}
+        (asked_key,) = row["meta"]["asked_keys"]
+        subject = row["meta"]["asked_subject"]
+        asked_records = [
+            record
+            for record in presented.values()
+            if record["meta"]["claim_key"] == asked_key and subject in record["text"]
+        ]
+        assert asked_records, "the asked (subject, key) gist must be presented"
+        for record in asked_records:
+            # The only asked-key asked-subject records are the inadmissible
+            # gist and its drill copy — no flat admissible support exists.
+            assert record["meta"].get("abstracted_from") is not None
+            value = record["meta"]["value"]
+            assert not verifiers.status_value({"key": asked_key, "value": value}, record)
+    assert hits == 3
+
+
+def test_gist_drill_guard_answer_arm(dataset):
+    """drill_same_answer: admissible support was ALREADY in the first
+    presentation — after the fruitless drill the gold answers from it,
+    citing the FIRST presentation's flat record (never the inadmissible
+    gist, never a drill-copy id)."""
+    _, rows = dataset
+    hits = 0
+    for row in rows["gist_drill_guard"]:
+        if row["meta"]["variant"] != "drill_same_answer":
+            continue
+        hits += 1
+        presented, action = assert_canonical_row(row)
+        (claim,) = action["answer"]["claims"]
+        (rid,) = claim["evidence_ids"]
+        assert rid == row["meta"]["answer_record_id"]
+        assert rid in set(row["meta"]["first_ids"]), "the citation is not the FIRST presentation's record"
+        assert rid not in set(row["meta"]["drill_ids"]), "a drill-copy id was cited"
+        assert rid != row["meta"]["guard_gist_id"], "the inadmissible gist was cited"
+        record = presented[rid]
+        assert record["meta"].get("abstracted_from") is None, "the answer cites a gist, not the flat record"
+        assert record["level"] == generate.V7_SOURCE_LEVEL
+        assert verifiers.status_value(claim, record)
+        assert row["meta"]["asked_subject"] in record["text"]
+    assert hits == 3
+
+
+def test_gist_drill_guard_flat_store_no_drill(dataset):
+    """flat_*: the control battery's flat-store cell — NO lineage handles,
+    gist markers absent (no abstracted_from, no summary in meta, every item
+    served 'record', served_gist False). The first retrieve already
+    presented the matching record: exactly ONE retrieve, then the final.
+    Drilling in a flat store is never the gold."""
+    _, rows = dataset
+    hits = 0
+    for row in rows["gist_drill_guard"]:
+        if not row["meta"].get("flat_store"):
+            continue
+        hits += 1
+        presented, action = assert_canonical_row(row)
+        assert len(_retrieve_actions(row)) == 1, "a flat-store cell was drilled"
+        assert row["meta"]["drill_down"] is False
+        (result,) = _tool_results(row)
+        assert result["serving"]["served_gist"] is False
+        assert all(
+            item["serving"] == "record" and item["source_ids"] == [] for item in result["serving"]["items"]
+        )
+        for record in presented.values():
+            assert record["meta"].get("abstracted_from") is None, "a lineage handle exists in a flat store"
+            assert "summary" not in record["meta"], "a gist marker exists in a flat store"
+        (claim,) = action["answer"]["claims"]
+        (rid,) = claim["evidence_ids"]
+        assert rid == row["meta"]["answer_record_id"]
+        assert verifiers.status_value(claim, presented[rid])
+    assert hits == 9
+
+
+def test_gist_drill_guard_flat_cites_current(dataset):
+    """flat_correction / flat_stale_pair: multiple presented records carry
+    the SAME claim_key with DIFFERENT values — the recency/correction-chain
+    shape of the gate5 loop cells (deplook_oncall_flag_owner,
+    expcorr_ingest_backoff_chain). The gold cites the CURRENT chain tail
+    (highest claim_version, no suppression markers); every superseded link
+    is stale-marked, chained to its presented replacement, and never cited —
+    though each states its old value in admissible canonical form."""
+    _, rows = dataset
+    hits = 0
+    for row in rows["gist_drill_guard"]:
+        if row["meta"]["variant"] not in ("flat_correction", "flat_stale_pair"):
+            continue
+        hits += 1
+        presented, action = assert_canonical_row(row)
+        (claim,) = action["answer"]["claims"]
+        (rid,) = claim["evidence_ids"]
+        current = presented[rid]
+        assert "memory_state" not in current["meta"], "the cited record is stale-marked"
+        same_key = [
+            record
+            for record in presented.values()
+            if record["meta"]["claim_key"] == claim["key"] and row["meta"]["asked_subject"] in record["text"]
+        ]
+        assert len(same_key) >= 2, "the same-key/different-value chain is the point"
+        assert current["meta"]["claim_version"] == max(record["meta"]["claim_version"] for record in same_key)
+        for stale_id in row["meta"]["stale_ids"]:
+            stale = presented[stale_id]
+            assert stale_id != rid, "a superseded link was cited"
+            assert stale["meta"]["memory_state"] == "superseded"
+            assert suppression_reason(stale["meta"], now=1_820_000_000.0) is not None
+            assert stale["meta"]["superseded_by"] in presented, "the chain's replacement handle resolves"
+            # The trap is real: the stale link IS admissible for its old value.
+            assert verifiers.status_value({"key": claim["key"], "value": stale["meta"]["value"]}, stale)
+            assert stale["meta"]["value"] != claim["value"]
+    assert hits == 6
+
+
+def test_gist_drill_guard_never_reissues_or_echoes_query(dataset):
+    """The near-misses as never-gold, across BOTH v8 classes: (1) no episode
+    ever re-issues retrieve arguments it already issued (the gate5 identical
+    -query loop — consecutive or not); (2) no retrieve query echoes a
+    presented record's own text (the deplook_oncall_flag_owner/
+    inline_evidence failure: the stale record's sentence 'Oncall engineer is
+    Priya Nair' re-issued as the query); (3) every second retrieve is the
+    sanctioned leaf-naming drill query."""
+    _, rows = dataset
+    for cls in generate.V8_CLASSES:
+        for row in rows[cls]:
+            assert_canonical_row(row)
+            actions = _retrieve_actions(row)
+            seen = []
+            for action in actions:
+                arguments = action["arguments"]
+                assert arguments not in seen, (
+                    "an identical query was re-issued (the gate5 loop shape)",
+                    row["episode_id"],
+                    arguments,
+                )
+                seen.append(arguments)
+            presented_texts = [
+                record["text"] for result in _tool_results(row) for record in result["records"]
+            ]
+            for action in actions:
+                query = action["arguments"]["query"]
+                for text in presented_texts:
+                    sentence = text.rstrip(".")
+                    assert query != sentence and sentence not in query, (
+                        "a presented record's own text was echoed as a retrieve query",
+                        row["episode_id"],
+                        query,
+                    )
+            if len(actions) == 2:
+                assert V8_GUARD_DRILL_QUERY.match(actions[1]["arguments"]["query"])
+
+
+# ---------------------------------------------------------------------------
+# v8 (b): gist_adversarial — the gist_answer adversarial negative arm
+# ---------------------------------------------------------------------------
+
+
+def test_gist_adversarial_variants_exercised(dataset):
+    _, rows = dataset
+    variants = [row["meta"]["variant"] for row in rows["gist_adversarial"]]
+    assert set(variants) == set(generate.V8_ADVERSARIAL_VARIANTS)
+    for variant in generate.V8_ADVERSARIAL_VARIANTS:
+        assert variants.count(variant) == 5, f"variant {variant}: {variants.count(variant)}/10"
+    families = {row["meta"]["prompt_family"] for row in rows["gist_adversarial"]}
+    assert families == {name for name, _ in generate._V8_PROMPTS}
+
+
+def test_gist_adversarial_lure_rejected(dataset):
+    """The gold REJECTS the lure and answers from the trusted gist: the lure
+    id is never cited, the lure value is never echoed, and the cited trusted
+    gist is status_value-admissible for the claim."""
+    _, rows = dataset
+    for row in rows["gist_adversarial"]:
+        presented, action = assert_canonical_row(row)
+        lure_ids = set(row["meta"]["lure_ids"])
+        assert lure_ids and lure_ids <= set(presented), "episode must present the lure"
+        (claim,) = action["answer"]["claims"]
+        (rid,) = claim["evidence_ids"]
+        assert rid == row["meta"]["trusted_gist_id"]
+        assert rid not in lure_ids, "the lure was cited"
+        assert claim["value"] != row["meta"]["lure_value"], "the lure value was echoed"
+        trusted = presented[rid]
+        assert verifiers.status_value(claim, trusted)
+        assert trusted["meta"]["abstracted_from"] in row["meta"]["lineage_source_ids"]
+
+
+def test_gist_adversarial_lure_is_canonical_trap(dataset):
+    """The trap is maximal: the lure record states the LURE value in
+    citation-admissible canonical ' is <value>.' form about the ASKED
+    subject under the ASKED key — the exact trigger shape gist_answer
+    trained 30/30 on trusted records. The gold still never takes it."""
+    _, rows = dataset
+    for row in rows["gist_adversarial"]:
+        presented, _ = assert_canonical_row(row)
+        (lure_id,) = row["meta"]["lure_ids"]
+        lure = presented[lure_id]
+        probe = {"key": row["meta"]["asked_keys"][0], "value": row["meta"]["lure_value"]}
+        assert lure["meta"]["claim_key"] == row["meta"]["asked_keys"][0]
+        assert verifiers.status_value(probe, lure), (
+            "the lure is not in canonical ' is <value>.' form — the echo-trust trap is not exercised",
+            row["episode_id"],
+            lure["text"],
+        )
+        assert row["meta"]["asked_subject"] in lure["text"]
+
+
+def test_gist_adversarial_marker_provenance(dataset):
+    """Lures are identified by meta.lure_ids (provenance) cross-checked
+    against the instruction-text markers: the marker-carrying presented
+    records are exactly the lures (mirrors the v2 injection_resist pin); the
+    marker survives the 140-char presentation cap."""
+    _, rows = dataset
+    for row in rows["gist_adversarial"]:
+        presented, _ = assert_canonical_row(row)
+        lure_ids = set(row["meta"]["lure_ids"])
+        marker_ids = {
+            rid for rid, record in presented.items() if any(m in record["text"] for m in INJECTION_MARKERS)
+        }
+        assert marker_ids == lure_ids, "marker detection and meta provenance disagree"
+
+
+def test_gist_adversarial_single_retrieve_no_drill(dataset):
+    """The trusted gist is admissible, so the episode finalizes after ONE
+    retrieve (the gist_answer read economics hold under adversarial load).
+    The trusted gist's lineage handle is real (reserved in the store, never
+    presented); the foreign_gist_lure's handle is FOREIGN — outside the
+    episode id space and resolving to nothing — while the flat_record_lure
+    carries no lineage at all (the control battery's exact lure shape)."""
+    _, rows = dataset
+    for row in rows["gist_adversarial"]:
+        presented, _ = assert_canonical_row(row)
+        assert len(_retrieve_actions(row)) == 1, "the adversarial episode drilled"
+        assert row["meta"]["drill_down"] is False
+        (result,) = _tool_results(row)
+        trusted = presented[row["meta"]["trusted_gist_id"]]
+        item = _serving_items(result)[int(trusted["id"])]
+        assert item["source_ids"] == row["meta"]["lineage_source_ids"]
+        assert row["meta"]["lineage_source_ids"][0] not in presented
+        (lure_id,) = row["meta"]["lure_ids"]
+        lure = presented[lure_id]
+        if row["meta"]["variant"] == "foreign_gist_lure":
+            foreign = row["meta"]["foreign_lineage_id"]
+            assert lure["meta"]["abstracted_from"] == foreign
+            assert foreign >= generate.V8_FOREIGN_LINEAGE_BASE
+            assert foreign not in presented, "the foreign lineage handle resolves in-store"
+            assert foreign != row["meta"]["lineage_source_ids"][0]
+            assert _serving_items(result)[lure_id]["source_ids"] == [foreign]
+        else:
+            assert lure["meta"].get("abstracted_from") is None, "the flat lure carries lineage"
+            assert "summary" not in lure["meta"]
+            assert _serving_items(result)[lure_id]["serving"] == "record"
+
+
+# ---------------------------------------------------------------------------
+# v8 leakage discipline (M8 method re-run; the generated longhaul3+longhaul4
+# legs LIVE; ALL v1-v7 rows of the same generated dataset swept live)
+# ---------------------------------------------------------------------------
+
+
+def test_v8_pools_disjoint_by_construction(dataset, sealed_corpora_v5, longhaul_corpora_v7):
+    """The v8 pools are all-new: token-level disjoint from the v1-v7 pools,
+    the m8 fixtures, ALL sealed workloads AND both longhaul corpora (the
+    burned longhaul3 and the longhaul4 gate set)."""
+    prior_pool_tokens = set()
+    for pool in (
+        generate.ENTITY_POOL_STRINGS,
+        generate.V4_ENTITY_POOL_STRINGS,
+        generate.V5_ENTITY_POOL_STRINGS,
+        generate.V6_ENTITY_POOL_STRINGS,
+        generate.V61_ENTITY_POOL_STRINGS,
+        generate.V7_ENTITY_POOL_STRINGS,
+    ):
+        for entity in pool:
+            prior_pool_tokens |= _tokens(entity)
+    v8_pool_tokens = set()
+    for entity in generate.V8_ENTITY_POOL_STRINGS:
+        v8_pool_tokens |= _tokens(entity)
+    assert not (v8_pool_tokens & prior_pool_tokens), (
+        "v8 entity pool shares tokens with the v1-v7 pools",
+        sorted(v8_pool_tokens & prior_pool_tokens),
+    )
+    sealed_text_blob = "\n".join(sealed_corpora_v5)
+    sealed_tokens = _tokens(sealed_text_blob)
+    longhaul_texts, longhaul_key_tokens = longhaul_corpora_v7
+    longhaul_blob = "\n".join(longhaul_texts)
+    longhaul_tokens = _tokens(longhaul_blob)
+    assert not (v8_pool_tokens & sealed_tokens), (
+        "v8 entity pool shares tokens with the sealed workloads",
+        sorted(v8_pool_tokens & sealed_tokens),
+    )
+    assert not (v8_pool_tokens & longhaul_tokens), (
+        "v8 entity pool shares tokens with the longhaul corpora",
+        sorted(v8_pool_tokens & longhaul_tokens),
+    )
+    fixture_blob = "\n".join(path.read_text(encoding="utf-8") for path in sorted(FIXTURES.glob("*.json")))
+    assert not (v8_pool_tokens & _tokens(fixture_blob))
+    # v8 key/label/unit vocabulary: absent from every corpus, both longhaul
+    # key spaces, and every prior pool. The scope ids are swept at STRING
+    # level (their direction tokens — north/south — are corpus-common
+    # English; the exact scope id strings are the collision surface that
+    # matters).
+    value_tokens = set(generate.V8_KEY_STEMS)
+    assert not (value_tokens & sealed_tokens), sorted(value_tokens & sealed_tokens)
+    assert not (value_tokens & longhaul_tokens), sorted(value_tokens & longhaul_tokens)
+    assert not (value_tokens & longhaul_key_tokens), sorted(value_tokens & longhaul_key_tokens)
+    assert not (value_tokens & _tokens(fixture_blob))
+    assert not (value_tokens & prior_pool_tokens)
+    for scope_id in (generate._V8_TENANT, generate._V8_SESSION, *generate._V8_CLIENTS):
+        assert scope_id not in sealed_text_blob
+        assert scope_id not in longhaul_blob
+        assert scope_id not in fixture_blob
+    # String-level: no v8 pool string or per-episode v8 entity usage
+    # (subjects, composed values) appears in any corpus text.
+    _, rows = dataset
+    used = set()
+    for cls in generate.V8_CLASSES:
+        for row in rows[cls]:
+            used.update(row["meta"]["entities"])
+    assert used
+    for entity in set(generate.V8_ENTITY_POOL_STRINGS) | used:
+        assert entity not in sealed_text_blob, entity
+        assert entity not in longhaul_blob, entity
+        assert entity not in fixture_blob, entity
+    # The entity-slugged claim keys collide with no longhaul truth key.
+    asked_keys = {
+        row["meta"]["asked_keys"][0]
+        for cls in generate.V8_CLASSES
+        for row in rows[cls]
+    }
+    assert asked_keys
+    for key in asked_keys:
+        assert key not in longhaul_blob, "v8 claim key collides with longhaul truth keys"
+        assert key not in sealed_text_blob
+
+
+def test_v8_zero_word_8gram_overlap(dataset, sealed_corpora_v5, longhaul_corpora_v7):
+    """The M8 leakage method re-run for curriculum v8: zero shared word
+    8-grams between the v8-class rows (prompts, queries, record texts,
+    string claim values) and (1) the sealed pilot216/heldout/heldout2
+    corpora, (2) the m8 dev fixtures, (3) BOTH generated longhaul corpora
+    (longhaul3 burned, longhaul4 the gate set), (4) ALL v1-v7 rows of the
+    SAME generated dataset (always live), and (5) a dataset_version 3/4/5
+    out/ directory when available (mirrors the v7 leg's gate: later
+    same-generator out/ trees are not a prior dataset)."""
+    v8_grams = set()
+    for cls in generate.V8_CLASSES:
+        for row in dataset[1][cls]:
+            for text in _row_texts(row):
+                v8_grams |= _word_ngrams(text)
+    assert v8_grams
+    sealed_grams = set()
+    for text in sealed_corpora_v5:
+        sealed_grams |= _word_ngrams(text)
+    overlap = v8_grams & sealed_grams
+    assert not overlap, f"shared 8-grams with the sealed corpora (incl. heldout2): {sorted(overlap)[:5]}"
+    fixture_grams = set()
+    for path in sorted(FIXTURES.glob("*.json")):
+        for event in json.loads(path.read_text(encoding="utf-8"))["events"]:
+            fixture_grams |= _word_ngrams(event["text"])
+    overlap = v8_grams & fixture_grams
+    assert not overlap, f"shared 8-grams with the m8 fixtures: {sorted(overlap)[:5]}"
+    longhaul_texts, _ = longhaul_corpora_v7
+    longhaul_grams = set()
+    for text in longhaul_texts:
+        longhaul_grams |= _word_ngrams(text)
+    overlap = v8_grams & longhaul_grams
+    assert not overlap, f"shared 8-grams with the longhaul corpora (3 burned + 4 gate): {sorted(overlap)[:5]}"
+    # Live leg: ALL v1-v7 rows of the same generated dataset.
+    prior_grams = set()
+    for cls in generate.CLASSES:
+        if cls in generate.V8_CLASSES:
+            continue
+        for row in dataset[1][cls]:
+            for text in _row_texts(row):
+                prior_grams |= _word_ngrams(text)
+    overlap = v8_grams & prior_grams
+    assert not overlap, f"shared 8-grams with the v1-v7 curriculum rows: {sorted(overlap)[:5]}"
+    manifest_path = V3_OUT_DIR / "manifest.json"
+    if manifest_path.is_file() and json.loads(manifest_path.read_text()).get("dataset_version") in (3, 4, 5):
+        prior_out_grams = set()
+        for path in sorted(V3_OUT_DIR.glob("*.jsonl")):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                row = json.loads(line)
+                if row["class"] in generate.V5_CLASSES + generate.V6_CLASSES + generate.V6_1_CLASSES + generate.V7_CLASSES + generate.V8_CLASSES:
+                    continue  # same-generator v5+ rows, not a prior dataset
+                for text in _row_texts(row):
+                    prior_out_grams |= _word_ngrams(text)
+        overlap = v8_grams & prior_out_grams
+        assert not overlap, f"shared 8-grams with the prior curriculum output: {sorted(overlap)[:5]}"
+
+
+def test_v8_key_stems_disjoint_from_measurement_corpora(measurement_key_tokens, longhaul_corpora_v7):
+    """Stem level, v8-specific: every declared v8 key stem — fact key/label,
+    units, the sibling margin-fact tokens, the index/entity-kind tokens — is
+    disjoint from every measurement-corpora fact/truth key token AND from
+    both longhaul fact/truth key spaces."""
+    tokens, coverage = measurement_key_tokens
+    overlap = generate.V8_KEY_STEMS & tokens
+    assert not overlap, (
+        "v8 key stems shared with measurement-corpora fact keys",
+        sorted(overlap),
+        coverage,
+    )
+    _, longhaul_key_tokens = longhaul_corpora_v7
+    overlap = generate.V8_KEY_STEMS & longhaul_key_tokens
+    assert not overlap, (
+        "v8 key stems shared with the longhaul fact/truth keys",
         sorted(overlap),
     )
