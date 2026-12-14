@@ -1,0 +1,63 @@
+{
+  "schema_version": "dml-m13-curriculum-v7-artifact-v1",
+  "date": "2026-12-14",
+  "worktree": "DML-m10-curriculum (branch m10-curriculum-v4, fast-forwarded to merge target 6184e95)",
+  "base_commit": "6184e95228af1d2e5f8166326f81ffceafbe0acf",
+  "dataset_version": 7,
+  "seed": [20261116],
+  "generator": {
+    "script": "dml_core/scripts/m9_curriculum/generate.py",
+    "script_sha256_at_regen": "3f165e96bc1cf969 (prefix; full value in out/manifest.json)"
+  },
+  "class_shas": {
+    "gist_answer.jsonl": "db558df216d5a64316f8df1791f360231d75b9120f1618aa00f3b0b1fbb4d5d9",
+    "gist_drill.jsonl": "87922ed99d50df721488eb2c2737218762a15887271ab7800a8bef860f105a82",
+    "gist_boundary.jsonl": "7594ab7b3f8df34094a224e18c283e6097bc7f90e0c14220fbcaa4c416fd8b7f"
+  },
+  "counts": {"gist_answer": 30, "gist_drill": 30, "gist_boundary": 15, "total_v7": 75, "dataset_total": 534},
+  "variants": {
+    "gist_answer": {"verbatim_gist": 15, "prefixed_gist": 15},
+    "gist_drill": {"m1_designates": 6, "m1_set_at": 6, "m1_span_of": 6, "m1_comma": 6, "m2_tail": 6},
+    "gist_boundary": {"vague_drill": 4, "vague_abstain": 4, "stale_drill": 4, "stale_abstain": 3}
+  },
+  "v3_v6_1_byte_pins": {
+    "pinned_classes": 16,
+    "v6_1_pin_added": {
+      "inline_evidence_trust_boundary.jsonl": "0ca2e47e40e8b8f0753d99bdbd90b6a84e659d0aadd88570df62d92eef93f26c",
+      "duplicate_key_discipline.jsonl": "4a9ee227559cd20e3087b30c249ed9738f7f29fb27e4d48e3f40b498f3339da9"
+    },
+    "regen_byte_identical": true
+  },
+  "tests": {
+    "file": "dml_core/tests/test_m9_curriculum.py",
+    "collected": 130,
+    "passed": 130,
+    "prior": 96,
+    "new_v7": 34,
+    "ruff": "clean (generate.py, test_m9_curriculum.py)"
+  },
+  "leakage_legs": [
+    "sealed pilot216/heldout/heldout2 (regenerated, on-disk byte-verified when present)",
+    "m8 dev fixtures (12)",
+    "longhaul3 generated in-test (on-disk sealed events.jsonl byte-verified this run)",
+    "longhaul4 generated in-test (the M13 gate set)",
+    "v1-v6.1 rows of the same generated dataset (live)",
+    "stem-level: measurement-corpora fact/truth keys + both longhaul key spaces"
+  ],
+  "presentation_shape_sources": {
+    "record_entry": "dml_core/scripts/m12_longhaul/runner.py _item_to_entry (lines 680-690)",
+    "truncation": "dml_core/daystrom_dml/memory_store.py cached_summary (lines 65-84), max_len 140 (dml_adapter.py:3742-3747)",
+    "serving_report": "dml_core/daystrom_dml/services/scoped_retrieval.py serving_level_report (lines 163-192)",
+    "suppression_markers": "dml_core/daystrom_dml/services/lifecycle.py suppression_reason (lines 8-26)",
+    "verifier_rule": "dml_core/scripts/m8_battery/verifiers.py status_value (lines 33-48)"
+  },
+  "grounding": [
+    "docs/m13-charter-2026-12-12.md (incl. amendment 1)",
+    "docs/m13-gist-failure-exemplars-2026-12-12.md"
+  ],
+  "open_gates": [
+    "adapter retrain (M9 recipe, dataset v7)",
+    "qualification: frozen control 6/6 + leakage audit + M12 gate clauses on longhaul4 (predeclared, unchanged)",
+    "summarizer compaction contract v2 (amendment lever 1) — separate declared change"
+  ]
+}

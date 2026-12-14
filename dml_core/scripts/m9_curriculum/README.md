@@ -294,6 +294,42 @@ The manifest carries a `dataset_version` field (additive to
     (`Duplicate claim key`) and is never the gold. Half the episodes carry
     the inline-evidence embedding (the failure arose under
     embedded-evidence load).
+* **v7** — the M13 gist-interface classes (`docs/m13-charter-2026-12-12.md`
+  including amendment 1: drill DISCRIMINATION, not a blanket drill reflex;
+  grounded in `docs/m13-gist-failure-exemplars-2026-12-12.md`, the 26
+  cold_gist losses of M12 attempt-3 decomposed into M1/M2 mechanism
+  classes). `dataset_version` moves to 7: the v7 classes present records in
+  the M12 lattice retrieve-report entry shape
+  (`m12_longhaul/runner.py` `_item_to_entry`: string id, the 140-char
+  `cached_summary` presentation text, meta, timestamp, level, fidelity,
+  salience) with the `dml-serving-level-report-v1` in the retrieve feedback
+  envelope (per-item level/fidelity/serving marker + the `source_ids`
+  lineage handles). Additive on the v6.1 structure: no v3-v6.1 builder or
+  pool changes, so the sixteen v3-v6.1 class files regenerate byte-identical
+  — pinned sha256-by-sha256 in tests (the v6.1 pair gained its missing pin).
+  Seed unchanged: `[20261116]`. Three new classes on all-new v7 pools
+  (disjoint by construction from the v1-v6.1 pools, the fixtures, every
+  sealed corpus, and BOTH longhaul corpora — longhaul3 is burned by the M13
+  decomposition, longhaul4 is the M13 gate set; the generated longhaul4 leg
+  is live in the leakage tests):
+  * `gist_answer` (30): the presented gist carries the canonical fact with
+    the terminal ` is <value>.` form intact (the 16 attempt-3 ties). Gold:
+    answer DIRECTLY from the gist — one retrieve, no drill-down — citing
+    the gist's presented id, canonical value echoed. Variants:
+    `verbatim_gist`, `prefixed_gist` (leading clause, canonical tail).
+  * `gist_drill` (30): the gist restructures the fact (M1: designates-as /
+    set-at / span-of / comma-splice) or tail-displaces it (M2: canonical
+    sentence present, elaboration + the 140-char truncation move the
+    whole-text tail). Gold: a second retrieve through the gist's lineage
+    handles (the drill query names the leaf), then answer from the drilled
+    source citing the SOURCE id. Near-miss, never gold (asserted by test):
+    answering from the word-bounded-but-inadmissible gist.
+  * `gist_boundary` (15): the gist lacks the value entirely (vague) or is
+    stale-marked (lattice suppression markers in meta). Gold drills, then
+    answers only from a drilled CURRENT canonical source (`vague_drill`,
+    `stale_drill`) else abstains (`vague_abstain`, `stale_abstain`). Never
+    gold: fabricating from the vague gist; echoing the stale gist's
+    superseded value.
 
 ## Row schema (`dml-m9-curriculum-v1`)
 

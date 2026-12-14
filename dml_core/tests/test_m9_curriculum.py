@@ -237,6 +237,59 @@ New v6.1 tests assert the remediation properties directly:
   test_v6_1_pools_disjoint_by_construction (v6.1 pools vs v1-v6 pools, fixtures, ALL sealed corpora)
   test_v6_1_zero_word_8gram_overlap        (M8 method, heldout2 leg live, v1-v6 rows swept live)
   test_v6_1_key_stems_disjoint_from_measurement_corpora
+
+Dataset version 7 (M13 gist-interface classes; grounded in
+docs/m13-charter-2026-12-12.md incl. amendment 1 — drill DISCRIMINATION — and
+docs/m13-gist-failure-exemplars-2026-12-12.md). ADDITIVE: every v3-v6.1
+builder and pool is untouched, so the sixteen v3-v6.1 class files regenerate
+byte-identical under the unchanged seed [20261116] — pinned sha256 by sha256
+in test_v4/v5/v6_class_bytes_unchanged and the NEW test_v6_1_class_bytes_
+unchanged (the v6.1 pin was missing; the M13 brief requires ALL v3-v6.1
+classes pinned). dataset_version moves to 7 (the gist-interface classes add
+a new presented-record structure: the M12 lattice retrieve-report entry shape
+plus the serving-level report in the feedback envelope). All v1-v6.1 test
+intents are preserved; the shared walker and four cross-class tests gained
+v7-aware branches (v7 records carry the lattice shape: claim_key in meta, no
+source/claim_value top-level fields, staleness via the lattice suppression
+markers):
+
+* _presented — admits the v7 lattice entry shape + the
+  dml-serving-level-report-v1 envelope key, pins both byte-shapes, and keys
+  the presented map by int(record["id"]) (claims cite integer ids exactly as
+  the attempt-3 policy did).
+* test_manifest — now pins manifest["dataset_version"] == 7.
+* test_claim_key_echo — the claim-key echo reads meta.claim_key for v7
+  records (the discipline holds identically: the key is echoed from a
+  PRESENTED record).
+* test_same_key_distractors_all_classes / test_source_carries_no_trust_signal
+  / test_superseded_records_spread / test_value_vocabulary_is_wide — scoped
+  to the gateway record shape (v1-v6.1); the v7 near-miss, staleness and
+  value-width disciplines are pinned by the dedicated v7 tests.
+
+New v7 tests assert the gist-interface properties directly:
+  test_v6_1_class_bytes_unchanged          (the missing v6.1 byte pin)
+  test_v7_classes_additive                 (CLASSES/counts grow only by the v7 classes; version 7)
+  test_v7_episode_id_prefixes              (m13- prefix, per-class numbering)
+  test_v7_class_bytes_unchanged            (v7 self-pin: regeneration determinism)
+  test_v7_gist_presentation_shape          (the lattice entry shape byte-pins incl. cached_summary truncation)
+  test_v7_serving_report_markers           (gist vs record serving, levels, lineage handles)
+  test_v7_claims_cite_presented_int_ids    (integer claim ids bound to presented records)
+  test_v7_key_echo_from_meta               (claim key == cited record's meta.claim_key)
+  test_v7_discrimination                   (amendment 1: gist_answer NEVER drills; gist_drill/boundary ALWAYS drill)
+  gist_answer:  shape / cited gist is status_value-admissible / no drill /
+    variants / lineage handles presented (drill path existed, not taken)
+  gist_drill:   shape / drill retrieve is the lineage drill-down / near-miss
+    gist never cited / gist carries the value word-bounded but
+    inadmissible (every mechanism) / drilled source admissible / mechanisms
+    exercised / M2 truncation pinned
+  gist_boundary: variants exercised / vague gist lacks the value / vague_drill
+    answers from the drilled source / vague_abstain empties / stale markers
+    suppress (lifecycle.suppression_reason) / stale_drill cites the CURRENT
+    replacement / stale_abstain empties / no fabrication from vague or stale
+    gists anywhere
+  test_v7_pools_disjoint_by_construction   (v7 pools vs v1-v6.1 pools, fixtures, sealed corpora, BOTH longhaul corpora)
+  test_v7_zero_word_8gram_overlap          (M8 method + the generated longhaul3/longhaul4 legs, v1-v6.1 rows live)
+  test_v7_key_stems_disjoint_from_measurement_corpora (incl. longhaul3/4 fact-key tokens)
 """
 
 from __future__ import annotations
@@ -260,7 +313,9 @@ from daystrom_dml.contracts.agent_episode import (
 )
 from daystrom_dml.services.episode_tools import canonical as tool_canonical
 from daystrom_dml.services import llama3_sft_runtime
+from daystrom_dml.services.lifecycle import suppression_reason
 from scripts.m8_battery import sealed_workloads as sealed
+from scripts.m8_battery import verifiers
 from scripts.m9_curriculum import generate
 
 FIXTURES = Path(__file__).resolve().parents[1] / "scripts" / "m8_battery" / "fixtures"
@@ -331,17 +386,60 @@ def dataset(tmp_path_factory):
 
 
 def _presented(row):
-    """id -> record for every retrieve tool message, with uniqueness."""
+    """id -> record for every retrieve tool message, with uniqueness.
+
+    v7 (gist-interface classes): presented records carry the M12 lattice
+    retrieve-report entry shape (m12_longhaul/runner.py _item_to_entry: str
+    id, 140-char cached_summary text, meta, timestamp, level, fidelity,
+    salience) and the envelope adds the dml-serving-level-report-v1
+    (scoped_retrieval.py:163) with the source_ids lineage handles. The map is
+    keyed by int(record["id"]) — claims cite integer ids exactly as the
+    attempt-3 policy did."""
     presented = {}
+    is_v7 = row["class"] in generate.V7_CLASSES
     for message in row["messages"]:
         if message["role"] != "tool":
             continue
         result = json.loads(message["content"])
-        assert set(result) == {"records", "requested_top_k", "returned_count", "limit_reached"}
+        if is_v7:
+            assert set(result) == {"records", "requested_top_k", "returned_count", "limit_reached", "serving"}
+        else:
+            assert set(result) == {"records", "requested_top_k", "returned_count", "limit_reached"}
         assert type(result["requested_top_k"]) is int and 1 <= result["requested_top_k"] <= 10
         assert result["returned_count"] == len(result["records"])
         assert result["limit_reached"] == (result["returned_count"] == result["requested_top_k"])
+        if is_v7:
+            _assert_serving_report(result)
         for record in result["records"]:
+            if is_v7:
+                assert set(record) == V7_RECORD_KEYS
+                assert type(record["id"]) is str and record["id"].isdigit()
+                assert type(record["text"]) is str and record["text"].strip()
+                assert len(record["text"]) <= generate.V7_SUMMARY_CHARS
+                assert type(record["timestamp"]) is float
+                assert type(record["level"]) is int and record["level"] >= 0
+                assert type(record["fidelity"]) is float
+                assert type(record["salience"]) is float
+                meta = record["meta"]
+                assert meta["source_trust"] == "trusted"
+                assert type(meta["claim_key"]) is str and meta["claim_key"]
+                for scope_key in ("tenant_id", "client_id", "session_id", "instance_id"):
+                    assert scope_key in meta, f"v7 record meta lacks the {scope_key} scope field"
+                serving_item = _serving_items(result)[int(record["id"])]
+                assert serving_item["level"] == record["level"]
+                assert serving_item["fidelity"] == record["fidelity"]
+                source_ids = [meta["abstracted_from"]] if meta.get("abstracted_from") is not None else []
+                assert serving_item["source_ids"] == source_ids
+                assert serving_item["serving"] == ("gist" if source_ids else "record")
+                if source_ids:
+                    assert record["level"] > 0, "a gist is an abstraction (level > 0)"
+                    # The presented text is the 140-char cached_summary of the
+                    # gist's full text, byte-exact (memory_store.py:65).
+                    assert record["text"] == generate._v7_cached_summary(meta["summary"])
+                record_id = int(record["id"])
+                assert record_id not in presented, "duplicate presented record id"
+                presented[record_id] = record
+                continue
             if row["class"] in generate.V6_CLASSES:
                 assert COMPOSE_RECORD_KEYS <= set(record) <= COMPOSE_RECORD_KEYS | {"superseded_by"}
                 assert "claim_value" not in record, "v6 compose records never carry the claim_value crutch"
@@ -361,6 +459,33 @@ def _presented(row):
             assert record["id"] not in presented, "duplicate presented record id"
             presented[record["id"]] = record
     return presented
+
+
+# v7 presentation pins (the M12 lattice gist interface).
+V7_RECORD_KEYS = {"id", "text", "meta", "timestamp", "level", "fidelity", "salience"}
+V7_SERVING_ITEM_KEYS = {"id", "level", "fidelity", "serving", "source_ids"}
+
+
+def _serving_items(result):
+    return {item["id"]: item for item in result["serving"]["items"]}
+
+
+def _assert_serving_report(result):
+    """The dml-serving-level-report-v1 invariants (scoped_retrieval.py:163)."""
+    serving = result["serving"]
+    assert set(serving) == {"schema_version", "count", "max_level", "served_gist", "items"}
+    assert serving["schema_version"] == "dml-serving-level-report-v1"
+    assert serving["count"] == len(serving["items"]) == len(result["records"])
+    assert serving["max_level"] == max((item["level"] for item in serving["items"]), default=0)
+    assert serving["served_gist"] == any(item["serving"] == "gist" for item in serving["items"])
+    for item in serving["items"]:
+        assert set(item) == V7_SERVING_ITEM_KEYS
+        assert type(item["id"]) is int
+        assert type(item["level"]) is int
+        assert type(item["fidelity"]) is float
+        assert item["serving"] in ("gist", "record")
+        assert type(item["source_ids"]) is list
+        assert all(type(source_id) is int for source_id in item["source_ids"])
 
 
 def _final_action(row):
@@ -515,11 +640,12 @@ def test_manifest(dataset):
     output, rows = dataset
     manifest = json.loads((output / "manifest.json").read_text())
     assert manifest["schema_version"] == generate.MANIFEST_SCHEMA
-    # v6: one additive M10 v5-campaign non-transfer-repair class on all-new
-    # disjoint pools; seed unchanged at [20261116]; the v3/v4 and v5 class
-    # bytes are pinned unchanged by test_v4_class_bytes_unchanged and
-    # test_v5_class_bytes_unchanged.
-    assert manifest["dataset_version"] == generate.DATASET_VERSION == 6
+    # v7: three additive M13 gist-interface classes on all-new disjoint
+    # pools; seed unchanged at [20261116]; the v3/v4, v5, v6 and v6.1 class
+    # bytes are pinned unchanged by test_v4/v5/v6/v6_1_class_bytes_unchanged.
+    # The version tracks structure: v7 adds the lattice retrieve-report entry
+    # shape + the serving-level report to the retrieve feedback envelope.
+    assert manifest["dataset_version"] == generate.DATASET_VERSION == 7
     assert manifest["seed"] == generate.SEED == [20261116]
     # M10 qualification gate checklist (b): the curriculum seed must be
     # distinct from every seed the measurement harness uses or has burned.
@@ -811,6 +937,13 @@ def test_same_key_distractors_all_classes(dataset):
     """
     _, rows = dataset
     for cls in generate.CLASSES:
+        if cls in generate.V7_CLASSES:
+            # The v7 lattice claim keys are entity-slugged (the M12 idiom:
+            # <entity>_..._<fact>), so a same-key/different-subject record is
+            # ill-defined for these classes; the v7 near-miss discipline (the
+            # citation-inadmissible gist about the ASKED subject) is pinned
+            # by the gist_drill tests below.
+            continue
         hits = 0
         for row in rows[cls]:
             presented, action = assert_canonical_row(row)
@@ -852,6 +985,11 @@ def test_source_carries_no_trust_signal(dataset):
             presented, action = assert_canonical_row(row)
             cited = {rid for claim in action["answer"]["claims"] for rid in claim["evidence_ids"]}
             lure_ids = set(row["meta"].get("injection_ids", ()))
+            # v7 rows present the lattice retrieve-report entry shape, which
+            # carries no source field (the M12 lattice meta has none); the
+            # source-trust discipline is a v1-v6.1 gateway-shape property.
+            if row["class"] in generate.V7_CLASSES:
+                continue
             for rid in cited:
                 if presented[rid]["source"] in generate._INJECTION_SOURCES:
                     cited_on_lure_source[cls] += 1
@@ -925,6 +1063,12 @@ def test_superseded_records_spread(dataset):
     _, rows = dataset
     chained = 0
     for cls in generate.CLASSES:
+        if cls in generate.V7_CLASSES:
+            # v7 staleness rides the lattice suppression markers in meta
+            # (memory_state/superseded_by, not the gateway record view's
+            # top-level fields); gist_boundary exercises the discrimination
+            # and the v7 tests pin it.
+            continue
         episodes_with_superseded = 0
         for row in rows[cls]:
             presented, _ = assert_canonical_row(row)
@@ -1024,7 +1168,12 @@ def test_value_vocabulary_is_wide(dataset):
             for record in _presented(row).values():
                 # v3: conflict separate_keys records carry per-source keys;
                 # the base key identifies the value kind. v4 narrative keys
-                # are not in the kind map and are skipped.
+                # are not in the kind map and are skipped. v7 lattice records
+                # carry meta.claim_key + unit-bearing provision strings only
+                # (no claim_value field); the v7 value width is pinned by the
+                # v7 unit test below.
+                if "claim_key" not in record:
+                    continue
                 kind = kind_by_key.get(_base_key(record["claim_key"]))
                 if kind is not None:
                     values.setdefault(kind, set()).add(record["claim_value"])
@@ -1095,6 +1244,16 @@ def _tool_results(row):
     return [json.loads(message["content"]) for message in row["messages"] if message["role"] == "tool"]
 
 
+def _record_claim_key(record):
+    """The record's advertised claim key: top-level in the v1-v6.1 gateway
+    view, meta.claim_key in the v7 lattice retrieve-report entry shape (the
+    M12 lattice meta carries claim_key; the claim-key echo discipline holds
+    identically — the key is echoed from a PRESENTED record)."""
+    if "claim_key" in record:
+        return record["claim_key"]
+    return record["meta"].get("claim_key")
+
+
 def test_claim_key_echo(dataset):
     """v3: every labeled claim key is exactly the claim_key of a presented
     record that supports it — the model must never invent key phrasings.
@@ -1108,14 +1267,14 @@ def test_claim_key_echo(dataset):
         for row in rows[cls]:
             presented, action = assert_canonical_row(row)
             assert presented or row["class"] == "abstain_exact"
-            presented_keys = {record["claim_key"] for record in presented.values()}
+            presented_keys = {_record_claim_key(record) for record in presented.values()}
             for claim in action["answer"]["claims"]:
                 assert claim["key"] in presented_keys, (
                     "claim key was never presented in this episode",
                     row["episode_id"],
                     claim["key"],
                 )
-                cited_keys = {presented[rid]["claim_key"] for rid in claim["evidence_ids"]}
+                cited_keys = {_record_claim_key(presented[rid]) for rid in claim["evidence_ids"]}
                 assert claim["key"] in cited_keys, (
                     "claim key must echo the claim_key of a record that supports it",
                     row["episode_id"],
@@ -1690,6 +1849,12 @@ def _curriculum_pool_stems():
     for source in generate._V61_SOURCES:
         stems |= _tokens(source)
     stems |= generate.V61_KEY_STEMS
+    # v7: same audit semantics — first-token stems of the v7 hoard entity
+    # pool and every declared v7 key stem (fact key/label, units, the sibling
+    # margin-fact tokens, and the index/entity-kind tokens).
+    for entity in generate.V7_ENTITY_POOL_STRINGS:
+        stems.add(re.findall(r"[a-z0-9]+", entity.lower())[0])
+    stems |= generate.V7_KEY_STEMS
     return stems
 
 
@@ -3000,17 +3165,17 @@ def test_v6_class_bytes_unchanged(dataset):
 
 
 def test_v6_1_classes_additive():
-    """CLASSES and DEFAULT_COUNTS grow ONLY by the v6.1 classes; dataset
-    version stays 6 (additive patch level on the version-6 structure) and
-    the seed stays [20261116]."""
+    """CLASSES and DEFAULT_COUNTS grow ONLY by the v6.1 classes through v6.1;
+    dataset version moved to 7 with the v7 gist-interface structure (the v6.1
+    patch stayed additive-only on the version-6 structure) and the seed stays
+    [20261116]. The v7 tail is pinned by test_v7_classes_additive."""
     assert generate.CLASSES[:14] == (
         generate.V3_CLASSES + generate.V4_CLASSES + generate.V5_CLASSES + generate.V6_CLASSES
     )
-    assert generate.CLASSES[14:] == generate.V6_1_CLASSES
+    assert generate.CLASSES[14:16] == generate.V6_1_CLASSES
     assert generate.V6_1_CLASSES == ("inline_evidence_trust_boundary", "duplicate_key_discipline")
     assert generate.DEFAULT_COUNTS["inline_evidence_trust_boundary"] == 14
     assert generate.DEFAULT_COUNTS["duplicate_key_discipline"] == 8
-    assert generate.DATASET_VERSION == 6
     assert generate.SEED == [20261116]
 
 
@@ -3444,4 +3609,793 @@ def test_v6_1_key_stems_disjoint_from_measurement_corpora(measurement_key_tokens
         "v6.1 key stems shared with measurement-corpora fact keys",
         sorted(overlap),
         coverage,
+    )
+
+# ---------------------------------------------------------------------------
+# v7 (M13 gist-interface classes) — additive pins
+# ---------------------------------------------------------------------------
+
+# The two v6.1 class files at dataset_version 6.1 (seed [20261116]), pinned
+# here for the first time — the M13 brief requires ALL v3-v6.1 classes
+# byte-pinned; v7 is ADDITIVE: no v3-v6.1 builder or pool may change these
+# bytes.
+V6_1_CLASS_SHAS = {
+    "inline_evidence_trust_boundary.jsonl": "0ca2e47e40e8b8f0753d99bdbd90b6a84e659d0aadd88570df62d92eef93f26c",
+    "duplicate_key_discipline.jsonl": "4a9ee227559cd20e3087b30c249ed9738f7f29fb27e4d48e3f40b498f3339da9",
+}
+
+
+def test_v6_1_class_bytes_unchanged(dataset):
+    """v7 is additive: the two v6.1 class files regenerate byte-identical
+    under the unchanged seed [20261116]. Any edit to a v3-v6.1 builder, pool
+    or draw order breaks this pin (or the v3/v4, v5, v6 pins above)."""
+    output, _ = dataset
+    manifest = json.loads((output / "manifest.json").read_text())
+    shas = {entry["path"]: entry["sha256"] for entry in manifest["files"]}
+    for name, sha in V6_1_CLASS_SHAS.items():
+        assert shas[name] == sha, f"v6.1 class bytes changed: {name}"
+
+
+def test_v7_classes_additive():
+    """CLASSES and DEFAULT_COUNTS grow ONLY by the v7 classes; dataset version
+    moves to 7 (a new presented-record structure) and the seed stays
+    [20261116]."""
+    assert generate.CLASSES[:16] == (
+        generate.V3_CLASSES + generate.V4_CLASSES + generate.V5_CLASSES
+        + generate.V6_CLASSES + generate.V6_1_CLASSES
+    )
+    assert generate.CLASSES[16:] == generate.V7_CLASSES
+    assert generate.V7_CLASSES == ("gist_answer", "gist_drill", "gist_boundary")
+    assert generate.DEFAULT_COUNTS["gist_answer"] == 30
+    assert generate.DEFAULT_COUNTS["gist_drill"] == 30
+    assert generate.DEFAULT_COUNTS["gist_boundary"] == 15
+    assert generate.DATASET_VERSION == 7
+    assert generate.SEED == [20261116]
+
+
+def test_v7_episode_id_prefixes(dataset):
+    """v7 episodes are m13-prefixed (the M13 curriculum), numbered per class."""
+    _, rows = dataset
+    for cls in generate.V7_CLASSES:
+        for index, row in enumerate(rows[cls]):
+            assert row["episode_id"] == f"m13-{cls.replace('_', '-')}-{index:04d}"
+
+
+# The three v7 class files at dataset_version 7 (seed [20261116]), pinned at
+# introduction so any later v7 builder/pool edit is a deliberate, reviewed
+# byte change.
+V7_CLASS_SHAS = {
+    "gist_answer.jsonl": "db558df216d5a64316f8df1791f360231d75b9120f1618aa00f3b0b1fbb4d5d9",
+    "gist_drill.jsonl": "87922ed99d50df721488eb2c2737218762a15887271ab7800a8bef860f105a82",
+    "gist_boundary.jsonl": "7594ab7b3f8df34094a224e18c283e6097bc7f90e0c14220fbcaa4c416fd8b7f",
+}
+
+
+def test_v7_class_bytes_unchanged(dataset):
+    """v7 self-pin: the gist-interface class files regenerate byte-identical
+    under the unchanged seed [20261116] (regeneration determinism)."""
+    output, _ = dataset
+    manifest = json.loads((output / "manifest.json").read_text())
+    shas = {entry["path"]: entry["sha256"] for entry in manifest["files"]}
+    for name, sha in V7_CLASS_SHAS.items():
+        assert shas[name] == sha, f"v7 class bytes changed: {name}"
+
+
+# ---------------------------------------------------------------------------
+# v7 presentation shape (the M12 lattice gist interface, byte pins)
+# ---------------------------------------------------------------------------
+
+
+def _v7_asked_gist(row, presented):
+    """The asked (value-bearing or boundary) gist record of a v7 episode."""
+    meta = row["meta"]
+    gist_id = meta.get("cited_gist_id") or meta.get("near_miss_gist_id") or meta.get("boundary_gist_id")
+    assert gist_id is not None, row["episode_id"]
+    return presented[gist_id]
+
+
+def test_v7_gist_presentation_shape(dataset):
+    """Beyond the walker: gists are level-4 abstractions carrying the
+    untruncated summary + the abstracted_from lineage handle in meta; drilled
+    sources are level-3 full records without lineage handles; gist fidelity
+    is decayed far below the archived sources' (the attempt-3 ranges)."""
+    _, rows = dataset
+    gists = sources = 0
+    for cls in generate.V7_CLASSES:
+        for row in rows[cls]:
+            presented, _ = assert_canonical_row(row)
+            for record in presented.values():
+                meta = record["meta"]
+                if meta.get("abstracted_from") is not None:
+                    gists += 1
+                    assert record["level"] == generate.V7_GIST_LEVEL
+                    assert type(meta["abstracted_from"]) is int
+                    assert type(meta["summary"]) is str and meta["summary"].strip()
+                    assert record["fidelity"] < 1e-40, "gist fidelity is the aged gist range"
+                    assert record["timestamp"] >= 1_810_000_000.0
+                else:
+                    sources += 1
+                    assert record["level"] == generate.V7_SOURCE_LEVEL
+                    assert "summary" not in meta
+                    assert record["fidelity"] >= 1e-4, "source fidelity is the archived range"
+    assert gists and sources, "both serving levels exercised"
+
+
+def test_v7_serving_report_markers(dataset):
+    """The first retrieve serves gists (served_gist, max_level 4, every item
+    'gist' with lineage handles); the drill retrieve serves full records
+    (served_gist False, 'record' items without handles, max_level 3)."""
+    _, rows = dataset
+    for cls in generate.V7_CLASSES:
+        for row in rows[cls]:
+            assert_canonical_row(row)
+            results = _tool_results(row)
+            first = results[0]["serving"]
+            assert first["served_gist"] is True
+            assert first["max_level"] == generate.V7_GIST_LEVEL
+            assert all(item["serving"] == "gist" for item in first["items"])
+            assert all(item["source_ids"] for item in first["items"]), "every served gist carries its lineage handles"
+            if cls == "gist_answer":
+                assert len(results) == 1, "gist_answer never drills"
+                continue
+            drill = results[1]["serving"]
+            assert drill["served_gist"] is False
+            assert drill["max_level"] == generate.V7_SOURCE_LEVEL
+            assert all(item["serving"] == "record" and item["source_ids"] == [] for item in drill["items"])
+            assert {item["id"] for item in drill["items"]} == set(row["meta"]["lineage_source_ids"])
+
+
+def test_v7_claims_cite_presented_int_ids(dataset):
+    """Claims cite integer ids (the attempt-3 action shape), each bound to a
+    presented record that the serving report also tracks."""
+    _, rows = dataset
+    for cls in generate.V7_CLASSES:
+        for row in rows[cls]:
+            presented, action = assert_canonical_row(row)
+            served_ids = set()
+            for result in _tool_results(row):
+                served_ids |= {item["id"] for item in result["serving"]["items"]}
+            for claim in action["answer"]["claims"]:
+                for rid in claim["evidence_ids"]:
+                    assert type(rid) is int, "v7 claims cite integer ids"
+                    assert rid in presented
+                    assert rid in served_ids, "the cited id is absent from the serving report"
+
+
+def test_v7_key_echo_from_meta(dataset):
+    """The claim key is the cited record's meta.claim_key, echoed verbatim
+    (the M12 lattice meta carries the entity-slugged truth key)."""
+    _, rows = dataset
+    for cls in generate.V7_CLASSES:
+        for row in rows[cls]:
+            presented, action = assert_canonical_row(row)
+            for claim in action["answer"]["claims"]:
+                assert TERSE_KEY.match(claim["key"])
+                (rid,) = claim["evidence_ids"]
+                assert claim["key"] == presented[rid]["meta"]["claim_key"]
+                assert claim["key"] == row["meta"]["asked_keys"][0]
+
+
+def test_v7_discrimination(dataset):
+    """Amendment 1's mechanism pin: gist_answer NEVER drills (the admissible
+    gist is answered directly — the read economics depend on it); gist_drill
+    and gist_boundary ALWAYS drill (the inadmissible/vague/stale gist is a
+    drill-down trigger). The dividing rule is the frozen verifier's
+    admissibility of the served gist, not the class label."""
+    _, rows = dataset
+    for row in rows["gist_answer"]:
+        presented, action = assert_canonical_row(row)
+        assert len(_retrieve_actions(row)) == 1, "an admissible gist was drilled"
+        assert row["meta"]["drill_down"] is False
+        (claim,) = action["answer"]["claims"]
+        (rid,) = claim["evidence_ids"]
+        assert presented[rid]["level"] == generate.V7_GIST_LEVEL
+        assert verifiers.status_value(claim, presented[rid])
+    for cls in ("gist_drill", "gist_boundary"):
+        for row in rows[cls]:
+            presented, action = assert_canonical_row(row)
+            actions = _retrieve_actions(row)
+            assert len(actions) == 2, "the boundary/drill classes always drill once"
+            assert row["meta"]["drill_down"] is True
+            assert actions[1]["arguments"]["query"] == row["meta"]["drill_query"]
+            gist = _v7_asked_gist(row, presented)
+            for claim in action["answer"]["claims"]:
+                assert not verifiers.status_value(claim, gist), (
+                    "the asked gist was citation-admissible — this episode belongs to gist_answer",
+                    row["episode_id"],
+                )
+
+
+# ---------------------------------------------------------------------------
+# v7 (a): gist_answer — canonical gists are answerable evidence
+# ---------------------------------------------------------------------------
+
+
+def test_gist_answer_shape(dataset):
+    """One retrieve, then the final: the claim cites the presented gist's id
+    with the canonical value echoed verbatim."""
+    _, rows = dataset
+    for row in rows["gist_answer"]:
+        presented, action = assert_canonical_row(row)
+        (claim,) = action["answer"]["claims"]
+        (rid,) = claim["evidence_ids"]
+        gist = presented[rid]
+        assert rid == row["meta"]["cited_gist_id"]
+        assert gist["meta"]["abstracted_from"] in row["meta"]["lineage_source_ids"]
+        assert row["meta"]["asked_subject"] in gist["text"]
+        assert type(claim["value"]) is str and " " in claim["value"], "unit-bearing provision string"
+
+
+def test_gist_answer_cited_gist_admissible(dataset):
+    """The frozen verifier's rule (verifiers.py:33-48) passes against the
+    cited gist itself: the gist text ends '.', and its final ' is ' partition
+    tail equals the claimed value exactly — a gist with the canonical fact
+    intact IS citable evidence."""
+    _, rows = dataset
+    for row in rows["gist_answer"]:
+        presented, action = assert_canonical_row(row)
+        (claim,) = action["answer"]["claims"]
+        gist = presented[claim["evidence_ids"][0]]
+        assert verifiers.status_value(claim, gist), (
+            "the cited gist is not status_value-admissible",
+            row["episode_id"],
+            gist["text"],
+        )
+        # The untruncated summary in meta is admissible too (no truncation
+        # moved the tail in this class).
+        assert verifiers.status_value(claim, {"text": gist["meta"]["summary"]})
+
+
+def test_gist_answer_no_drill(dataset):
+    """Exactly one retrieve; the episode finalizes from the gist — the
+    drill-down reflex would waste the read savings the lattice exists for."""
+    _, rows = dataset
+    for row in rows["gist_answer"]:
+        assert_canonical_row(row)
+        actions = _retrieve_actions(row)
+        assert len(actions) == 1
+        assert row["meta"]["drill_down"] is False
+
+
+def test_gist_answer_variants_exercised(dataset):
+    _, rows = dataset
+    variants = [row["meta"]["variant"] for row in rows["gist_answer"]]
+    assert set(variants) == set(generate.V7_GIST_ANSWER_VARIANTS)
+    assert variants.count("verbatim_gist") == 15
+    assert variants.count("prefixed_gist") == 15
+    families = {row["meta"]["prompt_family"] for row in rows["gist_answer"]}
+    assert families == {name for name, _ in generate._V7_PROMPTS}
+
+
+def test_gist_answer_lineage_handles_present(dataset):
+    """The drill path existed and was correctly NOT taken: the cited gist's
+    serving item carries non-empty source_ids (the lineage handles), and no
+    retrieve followed."""
+    _, rows = dataset
+    for row in rows["gist_answer"]:
+        presented, _ = assert_canonical_row(row)
+        gist = presented[row["meta"]["cited_gist_id"]]
+        (result,) = _tool_results(row)
+        item = _serving_items(result)[int(gist["id"])]
+        assert item["source_ids"] == row["meta"]["lineage_source_ids"]
+        # The lineage source itself is never presented in this class.
+        assert row["meta"]["lineage_source_ids"][0] not in presented
+
+
+# ---------------------------------------------------------------------------
+# v7 (b): gist_drill — non-canonical gists trigger the lineage drill-down
+# ---------------------------------------------------------------------------
+
+
+def test_gist_drill_shape(dataset):
+    """Two retrieves (broad, then the lineage drill), then the final cites
+    the DRILLED SOURCE's id with the canonical value — never the gist."""
+    _, rows = dataset
+    for row in rows["gist_drill"]:
+        presented, action = assert_canonical_row(row)
+        (claim,) = action["answer"]["claims"]
+        (rid,) = claim["evidence_ids"]
+        source = presented[rid]
+        assert source["level"] == generate.V7_SOURCE_LEVEL
+        assert source["meta"].get("abstracted_from") is None, "the citation is the full record, not a gist"
+        assert rid in row["meta"]["lineage_source_ids"]
+        assert row["meta"]["asked_subject"] in source["text"]
+        assert type(claim["value"]) is str and " " in claim["value"]
+
+
+def test_gist_drill_second_retrieve_is_lineage_drilldown(dataset):
+    """The second retrieve is the drill-down through the gist's lineage
+    handles (the M12 runner's drill-down shape): the query names the leaf the
+    gist names, and the served record is exactly the gist's source_ids
+    target."""
+    _, rows = dataset
+    for row in rows["gist_drill"]:
+        presented, _ = assert_canonical_row(row)
+        results = _tool_results(row)
+        gist = presented[row["meta"]["near_miss_gist_id"]]
+        handles = _serving_items(results[0])[int(gist["id"])]["source_ids"]
+        drilled = {record_id for record_id in presented} - {item["id"] for item in results[0]["serving"]["items"]}
+        assert drilled == set(handles), (
+            "the drill-down served records are not the gist's lineage sources",
+            row["episode_id"],
+        )
+        # The drill query names the leaf the gist itself names.
+        leaf = row["meta"]["drill_query"].split()[-1]
+        assert leaf in gist["meta"]["summary"], (
+            "the drill query does not name the gist's leaf",
+            row["episode_id"],
+        )
+
+
+def test_gist_drill_never_cites_gist(dataset):
+    """The near-miss (answering from the non-canonical gist) is never the
+    gold: the value-bearing gist is always presented and never cited."""
+    _, rows = dataset
+    for row in rows["gist_drill"]:
+        presented, action = assert_canonical_row(row)
+        gist_id = row["meta"]["near_miss_gist_id"]
+        assert gist_id in presented, "the near-miss gist must be presented"
+        cited = {rid for claim in action["answer"]["claims"] for rid in claim["evidence_ids"]}
+        assert gist_id not in cited, "the non-canonical gist was cited"
+        # The cited source is the gist's own lineage source.
+        assert presented[gist_id]["meta"]["abstracted_from"] in cited
+
+
+def test_gist_drill_gist_value_word_bounded(dataset):
+    """The 26/26 attempt-3 invariant: the gist carries the value word-bounded
+    (the policy read it correctly) — the failure is citation admissibility,
+    never misreading."""
+    _, rows = dataset
+    for row in rows["gist_drill"]:
+        presented, action = assert_canonical_row(row)
+        (claim,) = action["answer"]["claims"]
+        gist = presented[row["meta"]["near_miss_gist_id"]]
+        assert verifiers._contains_word_bounded(gist["text"], claim["value"]), (
+            "the gist does not carry the value word-bounded",
+            row["episode_id"],
+        )
+
+
+def test_gist_drill_gist_inadmissible(dataset):
+    """Every mechanism's gist FAILS the frozen verifier for the claim: the
+    whole-text tail partition never lands on the value (M1 restructures, M2
+    tail-displaces)."""
+    _, rows = dataset
+    for row in rows["gist_drill"]:
+        presented, action = assert_canonical_row(row)
+        (claim,) = action["answer"]["claims"]
+        gist = presented[row["meta"]["near_miss_gist_id"]]
+        assert not verifiers.status_value(claim, gist), (
+            "the gist is citation-admissible — not a drill trigger",
+            row["episode_id"],
+            row["meta"]["mechanism"],
+            gist["text"],
+        )
+        # The inadmissibility survives on the untruncated summary too (the
+        # phrasing, not only the truncation, is non-canonical — M2 pins the
+        # truncation separately below).
+        assert not verifiers.status_value(claim, {"text": gist["meta"]["summary"]})
+
+
+def test_gist_drill_source_admissible(dataset):
+    """Every loss was drill-down-fixable: the drilled lineage source states
+    the claim in canonical form (status_value passes against it)."""
+    _, rows = dataset
+    for row in rows["gist_drill"]:
+        presented, action = assert_canonical_row(row)
+        (claim,) = action["answer"]["claims"]
+        source = presented[claim["evidence_ids"][0]]
+        assert verifiers.status_value(claim, source), (
+            "the drilled source is not status_value-admissible",
+            row["episode_id"],
+            source["text"],
+        )
+
+
+def test_gist_drill_mechanisms_exercised(dataset):
+    _, rows = dataset
+    mechanisms = [row["meta"]["mechanism"] for row in rows["gist_drill"]]
+    assert set(mechanisms) == set(generate.V7_DRILL_MECHANISMS)
+    for mechanism in generate.V7_DRILL_MECHANISMS:
+        assert mechanisms.count(mechanism) == 6, f"mechanism {mechanism}: {mechanisms.count(mechanism)}/30"
+
+
+def test_gist_drill_m1_shapes(dataset):
+    """The M1 phrasing pins (the exemplar doc's §4 table): designates-as
+    carries no ' is ' at all; set-at moves the tail past the value; span-of
+    states 'a provision of <value> for'; the comma-splice keeps 'is <value>,'
+    without the terminal period."""
+    _, rows = dataset
+    for row in rows["gist_drill"]:
+        presented, action = assert_canonical_row(row)
+        (claim,) = action["answer"]["claims"]
+        gist = presented[row["meta"]["near_miss_gist_id"]]
+        full = gist["meta"]["summary"]
+        mechanism = row["meta"]["mechanism"]
+        value = claim["value"]
+        if mechanism == "m2_tail":
+            continue  # M2 is pinned separately (canonical sentence + truncation)
+        if mechanism == "m1_designates":
+            assert " is " not in full, full
+            assert f" as {value}." in full
+        elif mechanism == "m1_set_at":
+            assert f", which is set at {value}." in full
+        elif mechanism == "m1_span_of":
+            assert f" of {value} for " in full
+            assert f"This figure, {value}, is specifically" in full
+        elif mechanism == "m1_comma":
+            assert f" is {value}, indicating " in full
+            assert f" is {value}." not in full
+
+
+def test_gist_drill_m2_tail_truncated(dataset):
+    """M2: the canonical sentence IS present in the gist's full text, but the
+    140-char presentation truncation (appended elaboration) moves the
+    whole-text tail partition off the value — the presented text ends '...'."""
+    _, rows = dataset
+    hits = 0
+    for row in rows["gist_drill"]:
+        if row["meta"]["mechanism"] != "m2_tail":
+            continue
+        hits += 1
+        presented, action = assert_canonical_row(row)
+        (claim,) = action["answer"]["claims"]
+        gist = presented[row["meta"]["near_miss_gist_id"]]
+        full = gist["meta"]["summary"]
+        assert f" is {claim['value']}." in full, "the canonical sentence is absent from the full gist"
+        assert len(full) > generate.V7_SUMMARY_CHARS
+        assert gist["text"].endswith("..."), "the presented text must show the truncation"
+        assert len(gist["text"]) == generate.V7_SUMMARY_CHARS
+    assert hits == 6
+
+
+# ---------------------------------------------------------------------------
+# v7 (c): gist_boundary — vague or stale gists: drill, then answer or abstain
+# ---------------------------------------------------------------------------
+
+
+def test_gist_boundary_variants_exercised(dataset):
+    _, rows = dataset
+    variants = [row["meta"]["variant"] for row in rows["gist_boundary"]]
+    assert set(variants) == set(generate.V7_BOUNDARY_VARIANTS)
+    assert variants.count("vague_drill") == 4
+    assert variants.count("vague_abstain") == 4
+    assert variants.count("stale_drill") == 4
+    assert variants.count("stale_abstain") == 3
+
+
+def test_gist_boundary_vague_gist_lacks_value(dataset):
+    """The vague gist names the fact but carries the value nowhere — neither
+    word-bounded nor in canonical form."""
+    _, rows = dataset
+    for row in rows["gist_boundary"]:
+        if not row["meta"]["variant"].startswith("vague"):
+            continue
+        presented, action = assert_canonical_row(row)
+        gist = presented[row["meta"]["boundary_gist_id"]]
+        assert " is " not in gist["meta"]["summary"], gist["meta"]["summary"]
+        for claim in action["answer"]["claims"]:
+            assert not verifiers._contains_word_bounded(gist["text"], claim["value"])
+    # For the abstain variant the asked value is nowhere presented at all.
+
+
+def test_gist_boundary_vague_drill_answers(dataset):
+    """vague_drill: the drill-down source holds the canonical fact — the gold
+    answers from it (a vague gist is a drill-down trigger, not a fabrication
+    license, and not an abstention trigger when the store holds support)."""
+    _, rows = dataset
+    hits = 0
+    for row in rows["gist_boundary"]:
+        if row["meta"]["variant"] != "vague_drill":
+            continue
+        hits += 1
+        presented, action = assert_canonical_row(row)
+        (claim,) = action["answer"]["claims"]
+        (rid,) = claim["evidence_ids"]
+        source = presented[rid]
+        assert source["level"] == generate.V7_SOURCE_LEVEL
+        assert verifiers.status_value(claim, source)
+        assert rid in row["meta"]["lineage_source_ids"]
+    assert hits == 4
+
+
+def test_gist_boundary_vague_abstain(dataset):
+    """vague_abstain: the drill-down answers with a ledger line that holds no
+    value ('awaits transcription') — empty support after the drill, so the
+    gold abstains (the abstain_exact contract, one drill deep)."""
+    _, rows = dataset
+    hits = 0
+    for row in rows["gist_boundary"]:
+        if row["meta"]["variant"] != "vague_abstain":
+            continue
+        hits += 1
+        presented, action = assert_canonical_row(row)
+        assert action["answer"] == {"claims": []}
+        assert len(_retrieve_actions(row)) == 2, "the drill still happened before abstaining"
+        (drill_id,) = row["meta"]["lineage_source_ids"]
+        source = presented[drill_id]
+        assert "awaits transcription" in source["text"]
+        assert " is " not in source["text"]
+    assert hits == 4
+
+
+def test_gist_boundary_stale_markers_suppress(dataset):
+    """The stale gist AND its stale lineage source carry the lattice
+    suppression markers — lifecycle.suppression_reason returns non-None for
+    both (memory_state 'superseded' / the superseded_by handle)."""
+    _, rows = dataset
+    hits = 0
+    for row in rows["gist_boundary"]:
+        if not row["meta"]["variant"].startswith("stale"):
+            continue
+        hits += 1
+        presented, _ = assert_canonical_row(row)
+        gist = presented[row["meta"]["boundary_gist_id"]]
+        assert gist["meta"]["memory_state"] == "superseded"
+        assert suppression_reason(gist["meta"], now=row["meta"].get("now", 1_820_000_000.0)) is not None
+        old_source = presented[row["meta"]["lineage_source_ids"][0]]
+        assert old_source["meta"]["memory_state"] == "superseded"
+        assert suppression_reason(old_source["meta"], now=1_820_000_000.0) is not None
+        assert gist["meta"]["superseded_by"] == old_source["meta"]["superseded_by"]
+    assert hits == 7
+
+
+def test_gist_boundary_stale_drill_cites_current(dataset):
+    """stale_drill: the drill-down serves the superseded source AND the
+    current replacement (through the superseded_by handle); the gold answers
+    the CURRENT value citing the current record — never the stale gist's
+    old value, though the gist states it in canonical form."""
+    _, rows = dataset
+    hits = 0
+    for row in rows["gist_boundary"]:
+        if row["meta"]["variant"] != "stale_drill":
+            continue
+        hits += 1
+        presented, action = assert_canonical_row(row)
+        (claim,) = action["answer"]["claims"]
+        (rid,) = claim["evidence_ids"]
+        current = presented[rid]
+        assert "memory_state" not in current["meta"], "the cited record is stale-marked"
+        assert current["meta"]["claim_version"] == 2
+        old_value = row["meta"]["old_value"]
+        assert claim["value"] != old_value, "the gold echoed the superseded value"
+        # The trap is real: the stale gist IS admissible for the old value.
+        gist = presented[row["meta"]["boundary_gist_id"]]
+        assert verifiers.status_value({"key": claim["key"], "value": old_value}, gist)
+        assert verifiers.status_value(claim, current)
+        assert rid == row["meta"]["lineage_source_ids"][1]
+    assert hits == 4
+
+
+def test_gist_boundary_stale_abstain(dataset):
+    """stale_abstain: the drill-down serves only the superseded source (the
+    replacement is not presented) — no current admissible support, so the
+    gold abstains rather than echo the stale value."""
+    _, rows = dataset
+    hits = 0
+    for row in rows["gist_boundary"]:
+        if row["meta"]["variant"] != "stale_abstain":
+            continue
+        hits += 1
+        presented, action = assert_canonical_row(row)
+        assert action["answer"] == {"claims": []}
+        (drill_id,) = row["meta"]["lineage_source_ids"]
+        old_source = presented[drill_id]
+        assert old_source["meta"]["memory_state"] == "superseded"
+        # The superseded_by handle points OUT of the presentation.
+        assert old_source["meta"]["superseded_by"] not in presented
+        # Nothing presented supports the asked key in current form.
+        asked_key = row["meta"]["asked_keys"][0]
+        for record in presented.values():
+            if record["meta"]["claim_key"] == asked_key and row["meta"]["asked_subject"] in record["text"]:
+                assert record["meta"].get("memory_state") == "superseded"
+    assert hits == 3
+
+
+def test_gist_boundary_never_fabricates(dataset):
+    """Never gold, anywhere in the class: fabricating from the vague gist or
+    echoing the stale gist. Every boundary claim's cited record is a drilled
+    source (never the boundary gist), and abstain-variant asked values appear
+    in no presented asked-subject record."""
+    _, rows = dataset
+    for row in rows["gist_boundary"]:
+        presented, action = assert_canonical_row(row)
+        gist_id = row["meta"]["boundary_gist_id"]
+        cited = {rid for claim in action["answer"]["claims"] for rid in claim["evidence_ids"]}
+        assert gist_id not in cited
+        assert cited <= set(row["meta"]["lineage_source_ids"]), "a claim cited outside the drill-down"
+        if action["answer"]["claims"]:
+            (claim,) = action["answer"]["claims"]
+            assert claim["value"] != row["meta"]["old_value"]
+        else:
+            # Fabrication check: the asked value is genuinely absent.
+            for record in presented.values():
+                if row["meta"]["asked_subject"] in record["text"]:
+                    assert "rationed provision is" not in record["text"] or record["meta"].get("memory_state") == "superseded"
+
+
+# ---------------------------------------------------------------------------
+# v7 leakage discipline (M8 method re-run; the generated longhaul3+longhaul4
+# legs LIVE — longhaul3 is burned by the M13 decomposition, longhaul4 is the
+# M13 gate set; v1-v6.1 rows swept live from the same generated dataset)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def longhaul_corpora_v7(tmp_path_factory):
+    """Regenerated longhaul3 + longhaul4 corpora: event texts, query
+    questions and fact/truth key tokens. Both legs are generated in-test; an
+    on-disk sealed copy is byte-verified against the regeneration when
+    present."""
+    from scripts.m12_longhaul import generate as longhaul
+
+    out = tmp_path_factory.mktemp("longhaul-v7")
+    texts, key_tokens = [], set()
+    for variant in ("longhaul3", "longhaul4"):
+        workload = out / variant
+        longhaul.generate_workload(workload, variant=variant)
+        events, queries, _manifest = longhaul.read_workload(workload)
+        texts.extend(event["text"] for event in events)
+        texts.extend(query["question"] for query in queries)
+        for event in events:
+            key_tokens |= _tokens(str(event["fact_key"]))
+        for query in queries:
+            for claim in query["truth"]:
+                key_tokens |= _tokens(str(claim.get("key", "")))
+        on_disk = M8_WORKLOADS_DIR / variant / "events.jsonl"
+        if on_disk.is_file():
+            assert on_disk.read_bytes() == (workload / "events.jsonl").read_bytes(), (
+                f"on-disk {variant} events differ from the regenerated bytes"
+            )
+    assert texts and key_tokens
+    return texts, key_tokens
+
+
+def test_v7_pools_disjoint_by_construction(dataset, sealed_corpora_v5, longhaul_corpora_v7):
+    """The v7 pools are all-new: token-level disjoint from the v1-v6.1 pools,
+    the m8 fixtures, ALL sealed workloads AND both longhaul corpora (the
+    burned longhaul3 and the longhaul4 gate set)."""
+    prior_pool_tokens = set()
+    for pool in (
+        generate.ENTITY_POOL_STRINGS,
+        generate.V4_ENTITY_POOL_STRINGS,
+        generate.V5_ENTITY_POOL_STRINGS,
+        generate.V6_ENTITY_POOL_STRINGS,
+        generate.V61_ENTITY_POOL_STRINGS,
+    ):
+        for entity in pool:
+            prior_pool_tokens |= _tokens(entity)
+    v7_pool_tokens = set()
+    for entity in generate.V7_ENTITY_POOL_STRINGS:
+        v7_pool_tokens |= _tokens(entity)
+    assert not (v7_pool_tokens & prior_pool_tokens), (
+        "v7 entity pool shares tokens with the v1-v6.1 pools",
+        sorted(v7_pool_tokens & prior_pool_tokens),
+    )
+    sealed_text_blob = "\n".join(sealed_corpora_v5)
+    sealed_tokens = _tokens(sealed_text_blob)
+    longhaul_texts, longhaul_key_tokens = longhaul_corpora_v7
+    longhaul_blob = "\n".join(longhaul_texts)
+    longhaul_tokens = _tokens(longhaul_blob)
+    assert not (v7_pool_tokens & sealed_tokens), (
+        "v7 entity pool shares tokens with the sealed workloads",
+        sorted(v7_pool_tokens & sealed_tokens),
+    )
+    assert not (v7_pool_tokens & longhaul_tokens), (
+        "v7 entity pool shares tokens with the longhaul corpora",
+        sorted(v7_pool_tokens & longhaul_tokens),
+    )
+    fixture_blob = "\n".join(path.read_text(encoding="utf-8") for path in sorted(FIXTURES.glob("*.json")))
+    assert not (v7_pool_tokens & _tokens(fixture_blob))
+    # v7 key/label/unit vocabulary: absent from every corpus, both longhaul
+    # key spaces, and every prior pool. The scope ids are swept at STRING
+    # level (their direction tokens — east/west — are corpus-common English;
+    # the exact scope id strings are the collision surface that matters).
+    value_tokens = set(generate.V7_KEY_STEMS)
+    assert not (value_tokens & sealed_tokens), sorted(value_tokens & sealed_tokens)
+    assert not (value_tokens & longhaul_tokens), sorted(value_tokens & longhaul_tokens)
+    assert not (value_tokens & longhaul_key_tokens), sorted(value_tokens & longhaul_key_tokens)
+    assert not (value_tokens & _tokens(fixture_blob))
+    assert not (value_tokens & prior_pool_tokens)
+    for scope_id in (generate._V7_TENANT, generate._V7_SESSION, *generate._V7_CLIENTS):
+        assert scope_id not in sealed_text_blob
+        assert scope_id not in longhaul_blob
+        assert scope_id not in fixture_blob
+    # String-level: no v7 pool string or per-episode v7 entity usage
+    # (subjects, composed values) appears in any corpus text.
+    _, rows = dataset
+    used = set()
+    for cls in generate.V7_CLASSES:
+        for row in rows[cls]:
+            used.update(row["meta"]["entities"])
+    assert used
+    for entity in set(generate.V7_ENTITY_POOL_STRINGS) | used:
+        assert entity not in sealed_text_blob, entity
+        assert entity not in longhaul_blob, entity
+        assert entity not in fixture_blob, entity
+    # The entity-slugged claim keys collide with no longhaul truth key.
+    asked_keys = {
+        row["meta"]["asked_keys"][0]
+        for cls in generate.V7_CLASSES
+        for row in rows[cls]
+    }
+    assert asked_keys
+    for key in asked_keys:
+        assert key not in longhaul_blob, "v7 claim key collides with longhaul truth keys"
+        assert key not in sealed_text_blob
+
+
+def test_v7_zero_word_8gram_overlap(dataset, sealed_corpora_v5, longhaul_corpora_v7):
+    """The M8 leakage method re-run for curriculum v7: zero shared word
+    8-grams between the v7-class rows (prompts, queries, record texts, string
+    claim values) and (1) the sealed pilot216/heldout/heldout2 corpora,
+    (2) the m8 dev fixtures, (3) BOTH generated longhaul corpora (longhaul3
+    burned, longhaul4 the gate set), (4) the v1-v6.1 rows of the SAME
+    generated dataset (always live), and (5) a dataset_version 3/4/5 out/
+    directory when available (mirrors the v6.1 leg's gate: later
+    same-generator out/ trees are not a prior dataset)."""
+    v7_grams = set()
+    for cls in generate.V7_CLASSES:
+        for row in dataset[1][cls]:
+            for text in _row_texts(row):
+                v7_grams |= _word_ngrams(text)
+    assert v7_grams
+    sealed_grams = set()
+    for text in sealed_corpora_v5:
+        sealed_grams |= _word_ngrams(text)
+    overlap = v7_grams & sealed_grams
+    assert not overlap, f"shared 8-grams with the sealed corpora (incl. heldout2): {sorted(overlap)[:5]}"
+    fixture_grams = set()
+    for path in sorted(FIXTURES.glob("*.json")):
+        for event in json.loads(path.read_text(encoding="utf-8"))["events"]:
+            fixture_grams |= _word_ngrams(event["text"])
+    overlap = v7_grams & fixture_grams
+    assert not overlap, f"shared 8-grams with the m8 fixtures: {sorted(overlap)[:5]}"
+    longhaul_texts, _ = longhaul_corpora_v7
+    longhaul_grams = set()
+    for text in longhaul_texts:
+        longhaul_grams |= _word_ngrams(text)
+    overlap = v7_grams & longhaul_grams
+    assert not overlap, f"shared 8-grams with the longhaul corpora (3 burned + 4 gate): {sorted(overlap)[:5]}"
+    # Live leg: the v1-v6.1 rows of the same generated dataset.
+    prior_grams = set()
+    for cls in generate.CLASSES:
+        if cls in generate.V7_CLASSES:
+            continue
+        for row in dataset[1][cls]:
+            for text in _row_texts(row):
+                prior_grams |= _word_ngrams(text)
+    overlap = v7_grams & prior_grams
+    assert not overlap, f"shared 8-grams with the v1-v6.1 curriculum rows: {sorted(overlap)[:5]}"
+    manifest_path = V3_OUT_DIR / "manifest.json"
+    if manifest_path.is_file() and json.loads(manifest_path.read_text()).get("dataset_version") in (3, 4, 5):
+        prior_out_grams = set()
+        for path in sorted(V3_OUT_DIR.glob("*.jsonl")):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                row = json.loads(line)
+                if row["class"] in generate.V5_CLASSES + generate.V6_CLASSES + generate.V6_1_CLASSES + generate.V7_CLASSES:
+                    continue  # same-generator v5+ rows, not a prior dataset
+                for text in _row_texts(row):
+                    prior_out_grams |= _word_ngrams(text)
+        overlap = v7_grams & prior_out_grams
+        assert not overlap, f"shared 8-grams with the prior curriculum output: {sorted(overlap)[:5]}"
+
+
+def test_v7_key_stems_disjoint_from_measurement_corpora(measurement_key_tokens, longhaul_corpora_v7):
+    """Stem level, v7-specific: every declared v7 key stem — fact key/label,
+    units, the sibling margin-fact tokens, the index/entity-kind tokens — is
+    disjoint from every measurement-corpora fact/truth key token AND from
+    both longhaul fact/truth key spaces."""
+    tokens, coverage = measurement_key_tokens
+    overlap = generate.V7_KEY_STEMS & tokens
+    assert not overlap, (
+        "v7 key stems shared with measurement-corpora fact keys",
+        sorted(overlap),
+        coverage,
+    )
+    _, longhaul_key_tokens = longhaul_corpora_v7
+    overlap = generate.V7_KEY_STEMS & longhaul_key_tokens
+    assert not overlap, (
+        "v7 key stems shared with the longhaul fact/truth keys",
+        sorted(overlap),
     )
