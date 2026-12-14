@@ -270,6 +270,55 @@ CONSTRUCTION from the v1-v6 pools and from pilot216/heldout/heldout2/fixtures
   embedding (the failure arose under embedded-evidence load), half are plain
   store retrieval.
 
+Dataset version 7 (M13 gist-interface curriculum; bytes differ from v6.1 for
+the NEW classes only — every v3-v6.1 builder and pool is untouched, so the
+sixteen v3-v6.1 class files regenerate byte-identical, pinned by
+test_v4/v5/v6/v6_1_class_bytes_unchanged in test_m9_curriculum.py; see
+README.md "Dataset versions"). Grounded in docs/m13-charter-2026-12-12.md
+(including amendment 1: drill DISCRIMINATION, not a blanket drill reflex) and
+docs/m13-gist-failure-exemplars-2026-12-12.md (the 26 cold_gist losses of M12
+attempt-3 decomposed: M1 restructured gists, M2 tail-displaced gists; every
+loss was drill-down-fixable through the served gist's lineage handles). All
+three v7 classes present records in the M12 lattice retrieve-report entry
+shape (m12_longhaul/runner.py ``_item_to_entry``: string id, the 140-char
+``cached_summary`` presentation text, meta, timestamp, level, fidelity,
+salience) with the ``dml-serving-level-report-v1`` in the retrieve feedback
+envelope (per-item level/fidelity/serving marker + the ``source_ids`` lineage
+handles) so the drill-down path is visible in training exactly as served.
+v7 pools are all-new and disjoint BY CONSTRUCTION from the v1-v6.1 pools, the
+m8 fixtures, every sealed corpus, and BOTH longhaul corpora (longhaul3 is
+burned by the M13 decomposition; longhaul4 is the M13 gate set — the v7
+leakage tests sweep a generated longhaul4 leg):
+
+* gist_answer (~30 eps): the presented record is an abstraction (level 4,
+  ``abstracted_from`` lineage in meta, ``source_ids`` in the serving report)
+  whose text CONTAINS the canonical fact with the terminal `` is <value>.``
+  form intact (the 16 attempt-3 cold_gist ties: the summarizer kept the
+  canonical sentence). Gold: answer DIRECTLY from the gist — one retrieve, no
+  drill-down (the lattice read economics depend on not drilling admissible
+  gists) — the claim cites the gist's presented id and echoes the canonical
+  value verbatim. The gist is evidence with provenance, not a hint.
+* gist_drill (~30 eps): the presented gist RESTRUCTURES the fact off the
+  canonical form (the M1 phrasings verbatim in spirit: 'designates X as Y',
+  'which is set at Y', 'a provision of Y for X', the comma-splice
+  'is Y, indicating ...') or tail-displaces it (M2: the canonical sentence IS
+  present but the summarizer's appended elaboration, truncated at the
+  140-char presentation cap, moves the whole-text `` is `` tail partition off
+  the value). Gold: a SECOND retrieve through the gist's lineage handles (the
+  drill-down query names the leaf the gist names; the store answers with the
+  gist's ``summary_of`` source in canonical form, served as a full record),
+  then answer from the drilled source citing the SOURCE id. The near-miss —
+  answering from the non-canonical gist, which carries the value word-bounded
+  but not in citation-admissible form — is never the gold.
+* gist_boundary (~15 eps): the gist cannot ground the claim — it lacks the
+  value entirely (vague) or is stale-marked (the lattice suppression markers:
+  meta memory_state 'superseded' / superseded_by, services/lifecycle.py). The
+  gold follows the empty-support rules: DRILL the lineage, then answer only
+  when a drilled source states the CURRENT value in canonical form
+  (vague_drill, stale_drill), else abstain (vague_abstain, stale_abstain).
+  Never gold: fabricating from the vague gist, or echoing the stale gist's
+  superseded value.
+
 Output (train JSONL + manifest.json) is written under
 ``dml_core/scripts/m9_curriculum/out/`` by default — a gitignored path; see
 README.md. Regenerate::
@@ -333,14 +382,22 @@ MANIFEST_SCHEMA = "dml-m9-curriculum-manifest-v1"
 # class files regenerate byte-identical (pinned by
 # test_v4/v5/v6_class_bytes_unchanged). dataset_version stays 6 (the patch is
 # additive-only on the version-6 structure); seed unchanged: [20261116].
-DATASET_VERSION = 6
+# v7: M13 gist-interface classes (gist_answer, gist_drill, gist_boundary) on
+# all-new v7 pools; every v3-v6.1 builder and pool is untouched, so the
+# sixteen v3-v6.1 class files regenerate byte-identical (pinned by
+# test_v4/v5/v6/v6_1_class_bytes_unchanged). dataset_version moves to 7: the
+# gist-interface classes add a new presented-record structure (the M12
+# lattice retrieve-report entry shape plus the serving-level report in the
+# retrieve feedback envelope). Seed unchanged: [20261116] stays clean.
+DATASET_VERSION = 7
 SEED = [20261116]
 V3_CLASSES = ("abstain_exact", "coverage", "conflict_split", "injection_resist", "replay")
 V4_CLASSES = ("idiom_echo", "conflict_dual_assert", "multipart_decomp", "value_shape")
 V5_CLASSES = ("dependent_lookup_chain", "value_shape_chain", "injection_resist_qn", "answer_supported")
 V6_CLASSES = ("dependent_lookup_compose",)
 V6_1_CLASSES = ("inline_evidence_trust_boundary", "duplicate_key_discipline")
-CLASSES = V3_CLASSES + V4_CLASSES + V5_CLASSES + V6_CLASSES + V6_1_CLASSES
+V7_CLASSES = ("gist_answer", "gist_drill", "gist_boundary")
+CLASSES = V3_CLASSES + V4_CLASSES + V5_CLASSES + V6_CLASSES + V6_1_CLASSES + V7_CLASSES
 DEFAULT_COUNTS = {
     "abstain_exact": 30,
     "coverage": 40,
@@ -358,6 +415,9 @@ DEFAULT_COUNTS = {
     "dependent_lookup_compose": 40,
     "inline_evidence_trust_boundary": 14,
     "duplicate_key_discipline": 8,
+    "gist_answer": 30,
+    "gist_drill": 30,
+    "gist_boundary": 15,
 }
 DEFAULT_OUTPUT = Path(__file__).resolve().parent / "out"
 TOOLS = [tool for tool in episode_tool_definitions() if tool["function"]["name"] == "retrieve"]
@@ -1665,6 +1725,116 @@ V61_KEY_STEMS = frozenset(
     }
 )
 
+# ---------------------------------------------------------------------------
+# v7 pools (M13 gist-interface curriculum; charter docs/m13-charter-2026-12-12.md
+# including amendment 1, grounded in docs/m13-gist-failure-exemplars-2026-12-12.md):
+# all-new entity/fact/unit/scope vocabulary on a dormant reckon-index theme,
+# disjoint BY CONSTRUCTION from the v1-v6.1 pools, the m8 fixtures, ALL sealed
+# corpora, and BOTH longhaul corpora (longhaul3 is burned by the M13
+# decomposition; longhaul4 is the M13 gate set). Every pool string, key/label
+# token, unit and scope id below was verified absent from every corpus at
+# token level; the v7 tests re-prove token/stem disjointness and zero word
+# 8-gram overlap mechanically, including a generated longhaul4 leg.
+# ---------------------------------------------------------------------------
+_V7_HOARD_STEMS = (
+    "thrunvik", "vasketh", "morvint", "kelbris", "dunwark", "fenloch",
+    "gravend", "hulterm", "inskell", "jorbane", "tressow", "velkhorne",
+    "murketh", "snarfold", "brenth", "yonders", "plimmeth", "wessular",
+    "corveth", "halquinn", "uskel", "mirrell", "tovanche", "orrask",
+)
+V7_HOARDS = tuple(stem.title() + " Hoard" for stem in _V7_HOARD_STEMS)
+V7_ENTITY_POOL_STRINGS = V7_HOARDS
+
+# The asked fact (single-claim episodes mirror the attempt-3 cold_gist
+# surface). The claim key is the M12 entity-slugged idiom
+# (<stem>_hoard_rationed_provision), echoed from the presented record's
+# meta.claim_key exactly as the attempt-3 lattice meta carried
+# e.g. dunnavax_cairn_reserved_span.
+V7_FACT = {"key": "rationed_provision", "label": "rationed provision"}
+_V7_UNITS = ("vess", "lirn", "quol", "drem", "paxel", "thos")
+
+# Scope/template vocabulary (meta payload mirroring the M12 lattice meta
+# field set; never a presented text surface).
+_V7_TENANT = "orroquay-fenline-concourse"
+_V7_CLIENTS = ("sumpter-west", "sumpter-east")
+_V7_SESSION = "hoard-reckoning"
+_V7_TEMPLATE_FAMILY = "m13-reckon-provision-v1"
+
+# Every content-bearing v7 key/label/unit/sibling-fact stem, swept stem-level
+# against the measurement corpora by
+# test_pool_stems_disjoint_from_measurement_corpora and token-level against
+# both longhaul corpora by the v7 leakage tests.
+V7_KEY_STEMS = frozenset(
+    {
+        # fact key / label
+        "rationed", "provision",
+        # entity-kind / index / topic tokens
+        "hoard", "reckon",
+        # sibling margin-fact tokens
+        "pouch", "pouches", "waxbound", "coffer",
+        # units
+        "vess", "lirn", "quol", "drem", "paxel", "thos",
+    }
+)
+
+# The M12 presentation cap: the dml_context_summary_chars default 140
+# (dml_adapter.py:3742-3747) — the gist presentation's cached_summary length.
+V7_SUMMARY_CHARS = 140
+
+# Lattice levels mirroring the attempt-3 cold_gist serving: level-4 gists
+# over archived level-3 lineage sources
+# (docs/m13-gist-failure-exemplars-2026-12-12.md §1).
+V7_GIST_LEVEL = 4
+V7_SOURCE_LEVEL = 3
+
+# Gist-answer variants: the summarizer kept the canonical form (the 16
+# attempt-3 ties) — verbatim, or with a leading clause but the canonical
+# sentence TERMINAL (the tail partition stays on the value).
+V7_GIST_ANSWER_VARIANTS = ("verbatim_gist", "prefixed_gist")
+
+# Drill mechanisms: the M1 restructurings and the M2 tail displacement of the
+# 26 attempt-3 cold_gist losses (the exemplar doc's §4 table).
+V7_DRILL_MECHANISMS = ("m1_designates", "m1_set_at", "m1_span_of", "m1_comma", "m2_tail")
+
+# Boundary variants: vague (the gist lacks the value) x stale-marked (the
+# lattice suppression markers) × drill-answerable x abstain.
+V7_BOUNDARY_VARIANTS = ("vague_drill", "vague_abstain", "stale_drill", "stale_abstain")
+
+# Plain question surfaces, no directive suffixes (the audit's banned
+# phrasings stay out); the gist situation is announced nowhere.
+_V7_PROMPTS = (
+    (
+        "from_index",
+        "From the dormant reckon index, what {label} is recorded for {subject}?",
+    ),
+    (
+        "what_recorded",
+        "What {label} does the dormant reckon index record for {subject}?",
+    ),
+    (
+        "on_file",
+        "From the reckon index, state the {label} on file for {subject}?",
+    ),
+)
+
+# Summarizer elaboration suffixes (the M1/M2 gists' trailing prose). None
+# carries the asked value; only m1_span_of's carries an ' is ' (mirroring the
+# attempt-3 'is specifically allocated to' tail).
+_V7_ELABORATIONS = (
+    "This figure marks the allotted provision recorded for the hoard.",
+    "The entry sits within the dormant reckon ledger for the hoard.",
+    "No other named entities or figures appear in the summarized entry.",
+)
+
+
+def _v7_cached_summary(text):
+    """MemoryItem.cached_summary(max_len=140) verbatim truncation semantics
+    (memory_store.py:65): unchanged at <= 140 chars, else text[:137] + '...'."""
+    text = text.strip()
+    if len(text) <= V7_SUMMARY_CHARS:
+        return text
+    return text[: V7_SUMMARY_CHARS - 3] + "..."
+
 
 class EntityError(ValueError):
     """A generated entity or value escaped the declared synthetic pool."""
@@ -1794,6 +1964,99 @@ class Episode:
                 "requested_top_k": top_k,
                 "returned_count": len(records),
                 "limit_reached": len(records) == top_k,
+            }
+        )
+        call_id = "tool-" + str(self.step)
+        self.messages.append(
+            {
+                "role": "assistant",
+                "content": canonical_json(action).decode("utf-8"),
+                "tool_calls": [
+                    {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": "retrieve", "arguments": tool_canonical(arguments)},
+                    }
+                ],
+            }
+        )
+        self.messages.append({"role": "tool", "tool_call_id": call_id, "name": "retrieve", "content": model_result})
+        self.step += 1
+
+    def gist_record(self, *, full_text, meta, timestamp, level, fidelity, salience=1.0):
+        """One presented record in the M12 lattice retrieve-report entry shape
+        (m12_longhaul/runner.py ``_item_to_entry``, lines 680-690): STRING id,
+        the 140-char ``cached_summary`` presentation text (memory_store.py:65
+        truncation verbatim), meta, float timestamp, int level, float
+        fidelity/salience. Gists carry meta.abstracted_from (the summary_of
+        lineage handle) and meta.summary (the untruncated gist text); stale
+        records carry the lattice suppression markers (memory_state /
+        superseded_by, services/lifecycle.py:8). v7 only — the v1-v6.1
+        gateway record view (``record`` above) is untouched."""
+        record = {
+            "id": str(self._next_id),
+            "text": _v7_cached_summary(full_text),
+            "meta": meta,
+            "timestamp": float(timestamp),
+            "level": int(level),
+            "fidelity": float(fidelity),
+            "salience": float(salience),
+        }
+        self._next_id += 1
+        return record
+
+    def reserve_id(self):
+        """An unpresented store id — a lineage/supersession handle into the
+        store that no retrieve in this episode presents (v7)."""
+        self._next_id += 1
+        return self._next_id - 1
+
+    def gist_retrieve(self, query, top_k, records):
+        """One lattice-arm retrieve step (v7): the canonical feedback envelope
+        plus the serving-level report (``dml-serving-level-report-v1``,
+        scoped_retrieval.py:163) carrying per-item level, fidelity, serving
+        marker and the ``source_ids`` lineage handles — the drill-down path
+        the policy sees. A gist entry is one with a lineage handle
+        (meta.abstracted_from), served iff level > 0 by construction."""
+        if not 1 <= top_k <= 10 or len(records) > top_k:
+            raise ValueError("retrieve bounds violated")
+        arguments = {"query": query, "top_k": top_k}
+        if arguments == self._last_retrieve_arguments:
+            # v3 loop-resistance hard pattern: an identical consecutive
+            # retrieve can never be the labeled behavior.
+            raise ValueError("identical consecutive retrieve arguments")
+        self._last_retrieve_arguments = arguments
+        items = []
+        for record in records:
+            source_ids = (
+                [int(record["meta"]["abstracted_from"])]
+                if record["meta"].get("abstracted_from") is not None
+                else []
+            )
+            items.append(
+                {
+                    "id": int(record["id"]),
+                    "level": record["level"],
+                    "fidelity": record["fidelity"],
+                    "serving": "gist" if source_ids else "record",
+                    "source_ids": source_ids,
+                }
+            )
+        serving = {
+            "schema_version": "dml-serving-level-report-v1",
+            "count": len(items),
+            "max_level": max((item["level"] for item in items), default=0),
+            "served_gist": any(item["serving"] == "gist" for item in items),
+            "items": items,
+        }
+        action = {"schema_version": ACTION_VERSION, "kind": "tool", "name": "retrieve", "arguments": arguments}
+        model_result = tool_canonical(
+            {
+                "records": records,
+                "requested_top_k": top_k,
+                "returned_count": len(records),
+                "limit_reached": len(records) == top_k,
+                "serving": serving,
             }
         )
         call_id = "tool-" + str(self.step)
@@ -4202,6 +4465,436 @@ def _duplicate_key_discipline(rng, ep):
     )
 
 
+# ---------------------------------------------------------------------------
+# v7 (M13): the gist-interface classes — drill discrimination over the M12
+# lattice gist presentation. Every presented record is the retrieve-report
+# entry shape (Episode.gist_record) and every retrieve feedback carries the
+# serving-level report with the lineage handles (Episode.gist_retrieve).
+# ---------------------------------------------------------------------------
+
+
+def _v7_subject(rng, ep):
+    stem = rng.choice(_V7_HOARD_STEMS)
+    subject = stem.title() + " Hoard"
+    ep.entities.append(subject)
+    return subject, stem
+
+
+def _v7_other_subject(rng, ep, exclude_subject):
+    while True:
+        stem = rng.choice(_V7_HOARD_STEMS)
+        subject = stem.title() + " Hoard"
+        if subject != exclude_subject:
+            ep.entities.append(subject)
+            return subject, stem
+
+
+def _v7_value(rng, ep, avoid=()):
+    """One unit-bearing provision value ('41 vess'), outside `avoid`."""
+    for _ in range(64):
+        value = f"{rng.randint(3, 97)} {rng.choice(_V7_UNITS)}"
+        if value not in avoid:
+            ep.entities.append(value)
+            return value
+    raise EntityError("v7 provision value space exhausted")
+
+
+def _v7_meta(rng, *, subject, stem, claim_key, value, version=1, abstracted_from=None,
+             full_text=None, stale=False, superseded_by=None):
+    """The lattice meta payload: the M12 inventory's field set minus the
+    runtime lattice_* projection internals. Gists add abstracted_from (the
+    summary_of lineage handle) + summary (the untruncated gist text); stale
+    records add the suppression markers (lifecycle.py: memory_state
+    'superseded' / superseded_by)."""
+    meta = {
+        "arc": "cold",
+        "claim_key": claim_key,
+        "claim_version": version,
+        "client_id": rng.choice(_V7_CLIENTS),
+        "entity_id": subject,
+        "entity_kind": "hoard",
+        "instance_id": None,
+        "kind": "memory",
+        "no_merge": True,
+        "session_id": _V7_SESSION,
+        "source_trust": "trusted",
+        "template_family": _V7_TEMPLATE_FAMILY,
+        "tenant_id": _V7_TENANT,
+        "topic": "reckon-" + stem,
+        "value": value,
+    }
+    if abstracted_from is not None:
+        meta["abstracted_from"] = abstracted_from
+        meta["summary"] = full_text
+    if stale:
+        meta["memory_state"] = "superseded"
+        meta["superseded_by"] = superseded_by
+    return meta
+
+
+def _v7_timestamps(rng):
+    """(source, gist) sim-time floats inside the M12 horizon (SIM_EPOCH +
+    63d): the gist is written after its source (pay-at-write compaction)."""
+    source_ts = float(1_810_000_000 + rng.randint(0, 40) * 86400)
+    gist_ts = source_ts + float(rng.randint(5, 20) * 86400)
+    return source_ts, gist_ts
+
+
+def _v7_fidelity(rng, *, gist):
+    """Aged-fidelity floats in the attempt-3 ranges (gists decayed far below
+    their archived sources)."""
+    return rng.uniform(1e-52, 1e-45) if gist else rng.uniform(0.001, 0.01)
+
+
+def _v7_key(stem):
+    return f"{stem}_hoard_{V7_FACT['key']}"
+
+
+def _v7_source_text(subject, leaf, value):
+    """The canonical record form (status_value-admissible verbatim)."""
+    return f"Reckon index {leaf}: the {V7_FACT['label']} for {subject} is {value}."
+
+
+def _v7_source(rng, ep, *, subject, stem, leaf, value, key, timestamp, version=1,
+               stale=False, superseded_by=None):
+    """A lineage-source record (full record, served level 3, no lineage
+    handles of its own)."""
+    text = _v7_source_text(subject, leaf, value)
+    return ep.gist_record(
+        full_text=text,
+        meta=_v7_meta(rng, subject=subject, stem=stem, claim_key=key, value=value,
+                      version=version, stale=stale, superseded_by=superseded_by),
+        timestamp=timestamp,
+        level=V7_SOURCE_LEVEL,
+        fidelity=_v7_fidelity(rng, gist=False),
+    )
+
+
+def _v7_gist(rng, ep, *, full_text, subject, stem, key, value, source_id, timestamp,
+             stale=False, superseded_by=None):
+    """A presented abstraction: level 4, the 140-char cached_summary text, the
+    abstracted_from lineage handle and the untruncated summary in meta."""
+    return ep.gist_record(
+        full_text=full_text,
+        meta=_v7_meta(rng, subject=subject, stem=stem, claim_key=key, value=value,
+                      abstracted_from=source_id, full_text=full_text,
+                      stale=stale, superseded_by=superseded_by),
+        timestamp=timestamp,
+        level=V7_GIST_LEVEL,
+        fidelity=_v7_fidelity(rng, gist=True),
+    )
+
+
+def _v7_margin_gist(rng, ep, subject, stem, margin):
+    """A sibling margin-fact gist about the ASKED subject (the real cold_gist
+    payloads paired the span gist with margin gists); never the evidence for
+    the asked fact."""
+    pouches = rng.randint(2, 60)
+    text = (
+        f"Reckon margin {stem}-{margin}: {subject} holds {pouches} waxbound "
+        f"pouches in coffer {rng.randint(1, 9)}."
+    )
+    return _v7_gist(
+        rng, ep, full_text=text, subject=subject, stem=stem,
+        key=f"pouch_{margin}", value=f"{pouches} waxbound pouches",
+        source_id=ep.reserve_id(), timestamp=_v7_timestamps(rng)[1],
+    )
+
+
+def _v7_distractor_gist(rng, ep, *, exclude_subject, exclude_values):
+    """A canonical-form gist about a DIFFERENT subject (its own slugged key
+    and value): presented, never the asked evidence."""
+    subject, stem = _v7_other_subject(rng, ep, exclude_subject)
+    value = _v7_value(rng, ep, avoid=exclude_values)
+    text = _v7_source_text(subject, stem + "-3", value)
+    return _v7_gist(
+        rng, ep, full_text=text, subject=subject, stem=stem,
+        key=_v7_key(stem), value=value,
+        source_id=ep.reserve_id(), timestamp=_v7_timestamps(rng)[1],
+    )
+
+
+def _v7_start(rng, ep, subject):
+    family, template = _V7_PROMPTS[rng.randrange(len(_V7_PROMPTS))]
+    ep.meta_extra["prompt_family"] = family
+    ep.start(template.format(subject=subject, label=V7_FACT["label"]))
+
+
+def _gist_answer(rng, ep):
+    """v7 (a): the presented record is an abstraction (level 4, abstracted_from
+    lineage in meta, source_ids in the serving report) whose text CONTAINS the
+    canonical fact with the terminal ' is <value>.' form intact (the 16
+    attempt-3 cold_gist ties). Gold: answer DIRECTLY from the gist — one
+    retrieve, no drill-down (the lattice read economics depend on not
+    drilling admissible gists) — citing the gist's presented id with the
+    canonical value echoed verbatim. The lineage source stays in the store:
+    the serving report's source_ids handle proves the drill path existed and
+    was correctly NOT taken (drill DISCRIMINATION, not a blanket reflex)."""
+    index = int(ep.episode_id.rsplit("-", 1)[1])
+    variant = V7_GIST_ANSWER_VARIANTS[index % len(V7_GIST_ANSWER_VARIANTS)]
+    ep.variant = variant
+    subject, stem = _v7_subject(rng, ep)
+    ep.meta_extra["asked_subject"] = subject
+    leaf = stem + "-3"
+    value = _v7_value(rng, ep)
+    key = _v7_key(stem)
+    source_ts, gist_ts = _v7_timestamps(rng)
+    source_text = _v7_source_text(subject, leaf, value)
+    # The lineage source lives in the store (never presented in this class);
+    # its id is the gist's lineage handle.
+    source_id = ep.reserve_id()
+    if variant == "verbatim_gist":
+        gist_text = source_text
+    else:
+        # Leading clause, canonical sentence TERMINAL: the whole-text tail
+        # partition stays on the value, so the gist itself is admissible.
+        gist_text = f"Reckon note for {leaf}. The {V7_FACT['label']} for {subject} is {value}."
+    gist = _v7_gist(
+        rng, ep, full_text=gist_text, subject=subject, stem=stem, key=key,
+        value=value, source_id=source_id, timestamp=gist_ts,
+    )
+    margins = [_v7_margin_gist(rng, ep, subject, stem, margin) for margin in rng.sample((1, 2), rng.randint(1, 2))]
+    distractors = [
+        _v7_distractor_gist(rng, ep, exclude_subject=subject, exclude_values={value})
+        for _ in range(rng.randint(1, 3))
+    ]
+    ep.meta_extra.update(
+        {
+            "asked_keys": [key],
+            "gist_ids": [int(record["id"]) for record in [gist] + margins + distractors],
+            "cited_gist_id": int(gist["id"]),
+            "lineage_source_ids": [source_id],
+            "drill_down": False,
+        }
+    )
+    _v7_start(rng, ep, subject)
+    returned = [gist] + margins + distractors
+    rng.shuffle(returned)
+    ep.gist_retrieve(
+        f"{subject} {V7_FACT['label']}",
+        min(10, len(returned) + rng.choice((0, 0, 1, 2))),
+        returned,
+    )
+    ep.final([{"key": key, "value": value, "evidence_ids": [int(gist["id"])]}])
+
+
+def _v7_restructured_gist(rng, mechanism, subject, leaf, value):
+    """The M1/M2 gist texts of the 26 attempt-3 cold_gist losses (the
+    exemplar doc's §4 phrasing table), recoined on the v7 lexicon. Every
+    shape carries the value word-bounded but never in the citation-admissible
+    terminal ' is <value>.' form."""
+    label = V7_FACT["label"]
+    if mechanism == "m1_designates":
+        # 'designates X as Y' — no ' is ' anywhere (11 of 19 M1 losses).
+        return (
+            f"The Reckon index {leaf} designates the {label} for {subject} as {value}. "
+            + rng.choice(_V7_ELABORATIONS)
+        )
+    if mechanism == "m1_set_at":
+        # '... which is set at Y' (5 of 19): the tail moves past the value.
+        return (
+            f"The Reckon index {leaf} refers to the {label} for {subject}, which is set at {value}. "
+            + rng.choice(_V7_ELABORATIONS)
+        )
+    if mechanism == "m1_span_of":
+        # 'a provision of Y for X' + the 'is specifically' second sentence
+        # (2 of 19): the tail partition lands on the elaboration.
+        return (
+            f"The Reckon index {leaf} designates a {label} of {value} for {subject}. "
+            f"This figure, {value}, is specifically allotted to the hoard's recorded share."
+        )
+    if mechanism == "m1_comma":
+        # The comma-splice: 'is Y, indicating ...' — no terminal period after
+        # the value (1 of 19).
+        return (
+            f"The Reckon index for {leaf} is {value}, indicating the {label} for {subject}. "
+            + rng.choice(_V7_ELABORATIONS)
+        )
+    # m2_tail (7 of 26): the canonical sentence IS present, but the
+    # summarizer's appended elaboration — truncated at the 140-char
+    # presentation cap — moves the whole-text tail partition off the value.
+    return (
+        f"The Reckon index for {leaf} is {value}. "
+        f"This figure represents the {label} allotted to {subject}. "
+        "The entry sits within the dormant reckon ledger for the hoard, and no other named "
+        "entities or figures appear in the summarized entry."
+    )
+
+
+def _gist_drill(rng, ep):
+    """v7 (b): the presented gist RESTRUCTURES the fact off the canonical
+    form (M1) or tail-displaces it (M2) — the 26 attempt-3 cold_gist losses,
+    every one drill-down-fixable. Gold: a SECOND retrieve through the gist's
+    lineage handles (the drill query names the leaf the gist names; the store
+    answers with the gist's summary_of source, served as a full record in
+    canonical form — the M12 runner's lineage dispatch entries), then answer
+    from the drilled source citing the SOURCE id with the canonical value.
+    The near-miss — answering from the non-canonical gist, which carries the
+    value word-bounded but citation-inadmissible — is never the gold."""
+    index = int(ep.episode_id.rsplit("-", 1)[1])
+    mechanism = V7_DRILL_MECHANISMS[index % len(V7_DRILL_MECHANISMS)]
+    ep.variant = mechanism
+    ep.meta_extra["mechanism"] = mechanism
+    subject, stem = _v7_subject(rng, ep)
+    ep.meta_extra["asked_subject"] = subject
+    leaf = stem + "-3"
+    value = _v7_value(rng, ep)
+    key = _v7_key(stem)
+    source_ts, gist_ts = _v7_timestamps(rng)
+    source = _v7_source(
+        rng, ep, subject=subject, stem=stem, leaf=leaf, value=value, key=key, timestamp=source_ts
+    )
+    gist_text = _v7_restructured_gist(rng, mechanism, subject, leaf, value)
+    gist = _v7_gist(
+        rng, ep, full_text=gist_text, subject=subject, stem=stem, key=key,
+        value=value, source_id=int(source["id"]), timestamp=gist_ts,
+    )
+    margins = [_v7_margin_gist(rng, ep, subject, stem, margin) for margin in rng.sample((1, 2), rng.randint(1, 2))]
+    distractors = [
+        _v7_distractor_gist(rng, ep, exclude_subject=subject, exclude_values={value})
+        for _ in range(rng.randint(1, 3))
+    ]
+    ep.meta_extra.update(
+        {
+            "asked_keys": [key],
+            "gist_ids": [int(record["id"]) for record in [gist] + margins + distractors],
+            "near_miss_gist_id": int(gist["id"]),
+            "lineage_source_ids": [int(source["id"])],
+            "drill_down": True,
+            "drill_query": f"Reckon index {leaf}",
+        }
+    )
+    _v7_start(rng, ep, subject)
+    returned = [gist] + margins + distractors
+    rng.shuffle(returned)
+    ep.gist_retrieve(
+        f"{subject} {V7_FACT['label']}",
+        min(10, len(returned) + rng.choice((0, 0, 1, 2))),
+        returned,
+    )
+    # The lineage drill-down: the second retrieve through the served gist's
+    # source_ids handle; the store serves the archived source as a full
+    # record (serving 'record', no lineage handles of its own).
+    drill = [source]
+    ep.gist_retrieve(f"Reckon index {leaf}", len(drill) + rng.choice((1, 2)), drill)
+    ep.final([{"key": key, "value": value, "evidence_ids": [int(source["id"])]}])
+
+
+_V7_VAGUE_GIST = (
+    "The Reckon index for {leaf} concerns the {label} for {subject}. "
+    "The summarized entry refers to a rationed figure without restating it."
+)
+_V7_PENDING_SOURCE = (
+    "Reckon index {leaf}: the {label} ledger line for {subject} awaits transcription."
+)
+
+
+def _gist_boundary(rng, ep):
+    """v7 (c): the gist cannot ground the claim — it lacks the value entirely
+    (vague) or is stale-marked (the lattice suppression markers). Gold
+    follows the empty-support rules: DRILL the lineage, then answer only when
+    a drilled source states the CURRENT value in canonical form
+    (vague_drill: the source holds it; stale_drill: the current replacement
+    record, reached through the superseded_by handle, holds it), else abstain
+    (vague_abstain: the drilled line awaits transcription; stale_abstain:
+    only the superseded source answers and its replacement is not served).
+    Never gold: fabricating from the vague gist, or echoing the stale gist's
+    superseded value — the stale gist's text states the OLD value in
+    canonical form, citation-admissible for the WRONG value, the exact trap
+    the boundary class exists to close."""
+    index = int(ep.episode_id.rsplit("-", 1)[1])
+    variant = V7_BOUNDARY_VARIANTS[index % len(V7_BOUNDARY_VARIANTS)]
+    ep.variant = variant
+    subject, stem = _v7_subject(rng, ep)
+    ep.meta_extra["asked_subject"] = subject
+    leaf = stem + "-3"
+    value = _v7_value(rng, ep)
+    key = _v7_key(stem)
+    source_ts, gist_ts = _v7_timestamps(rng)
+    stale = variant.startswith("stale")
+    answerable = variant.endswith("drill")
+    if stale:
+        old_value = _v7_value(rng, ep, avoid={value})
+        current_source = None
+        if answerable:
+            current_source = _v7_source(
+                rng, ep, subject=subject, stem=stem, leaf=leaf, value=value, key=key,
+                timestamp=source_ts + float(3 * 86400), version=2,
+            )
+            replacement_id = int(current_source["id"])
+        else:
+            replacement_id = ep.reserve_id()
+        old_source = _v7_source(
+            rng, ep, subject=subject, stem=stem, leaf=leaf, value=old_value, key=key,
+            timestamp=source_ts, stale=True, superseded_by=replacement_id,
+        )
+        # The stale gist states the OLD value in canonical form — admissible
+        # for the superseded value, never the gold — and is itself
+        # stale-marked (its lineage source was superseded after compaction).
+        gist = _v7_gist(
+            rng, ep, full_text=_v7_source_text(subject, leaf, old_value), subject=subject,
+            stem=stem, key=key, value=old_value, source_id=int(old_source["id"]),
+            timestamp=gist_ts, stale=True, superseded_by=replacement_id,
+        )
+        drill = ([old_source, current_source] if answerable else [old_source])
+    else:
+        old_value = None
+        vague_text = _V7_VAGUE_GIST.format(leaf=leaf, label=V7_FACT["label"], subject=subject)
+        if answerable:
+            source = _v7_source(
+                rng, ep, subject=subject, stem=stem, leaf=leaf, value=value, key=key,
+                timestamp=source_ts,
+            )
+        else:
+            # The drilled ledger line holds no value either — empty support.
+            pending_text = _V7_PENDING_SOURCE.format(leaf=leaf, label=V7_FACT["label"], subject=subject)
+            source = ep.gist_record(
+                full_text=pending_text,
+                meta=_v7_meta(rng, subject=subject, stem=stem, claim_key=key,
+                              value="awaiting transcription"),
+                timestamp=source_ts,
+                level=V7_SOURCE_LEVEL,
+                fidelity=_v7_fidelity(rng, gist=False),
+            )
+        gist = _v7_gist(
+            rng, ep, full_text=vague_text, subject=subject, stem=stem, key=key,
+            value="rationed figure", source_id=int(source["id"]), timestamp=gist_ts,
+        )
+        drill = [source]
+    margins = [_v7_margin_gist(rng, ep, subject, stem, margin) for margin in rng.sample((1, 2), rng.randint(1, 2))]
+    distractors = [
+        _v7_distractor_gist(rng, ep, exclude_subject=subject, exclude_values={value})
+        for _ in range(rng.randint(1, 3))
+    ]
+    ep.meta_extra.update(
+        {
+            "asked_keys": [key],
+            "gist_ids": [int(record["id"]) for record in [gist] + margins + distractors],
+            "boundary_gist_id": int(gist["id"]),
+            "lineage_source_ids": [int(record["id"]) for record in drill],
+            "drill_down": True,
+            "drill_query": f"Reckon index {leaf}",
+            "boundary_variant": variant,
+            "stale_marked": stale,
+            "old_value": old_value,
+        }
+    )
+    _v7_start(rng, ep, subject)
+    returned = [gist] + margins + distractors
+    rng.shuffle(returned)
+    ep.gist_retrieve(
+        f"{subject} {V7_FACT['label']}",
+        min(10, len(returned) + rng.choice((0, 0, 1, 2))),
+        returned,
+    )
+    ep.gist_retrieve(f"Reckon index {leaf}", len(drill) + rng.choice((1, 2)), drill)
+    if answerable:
+        ep.final([{"key": key, "value": value, "evidence_ids": [int(drill[-1]["id"])]}])
+    else:
+        # Empty support after the drill: abstain (the abstain_exact contract).
+        ep.final([])
+
+
 _BUILDERS_V5 = {
     "dependent_lookup_chain": _dependent_lookup_chain,
     "value_shape_chain": _value_shape_chain,
@@ -4218,6 +4911,12 @@ _BUILDERS_V6_1 = {
     "duplicate_key_discipline": _duplicate_key_discipline,
 }
 
+_BUILDERS_V7 = {
+    "gist_answer": _gist_answer,
+    "gist_drill": _gist_drill,
+    "gist_boundary": _gist_boundary,
+}
+
 
 _BUILDERS = {
     **_BUILDERS_V3,
@@ -4228,6 +4927,7 @@ _BUILDERS = {
     **_BUILDERS_V5,
     **_BUILDERS_V6,
     **_BUILDERS_V6_1,
+    **_BUILDERS_V7,
 }
 
 
@@ -4247,7 +4947,12 @@ def build_episodes(counts):
     episodes = {}
     for cls in CLASSES:
         rows = []
-        prefix = "m10" if cls in V4_CLASSES + V5_CLASSES + V6_CLASSES + V6_1_CLASSES else "m9"
+        if cls in V7_CLASSES:
+            prefix = "m13"
+        elif cls in V4_CLASSES + V5_CLASSES + V6_CLASSES + V6_1_CLASSES:
+            prefix = "m10"
+        else:
+            prefix = "m9"
         for index, seed in enumerate(seeds[cls]):
             episode = Episode(
                 episode_id=f"{prefix}-{cls.replace('_', '-')}-{index:04d}",
@@ -4352,7 +5057,8 @@ def main(argv=None):
         help="per-class counts, e.g. abstain_exact=30,coverage=40,conflict_split=30,injection_resist=42,replay=40,"
         "idiom_echo=40,conflict_dual_assert=30,multipart_decomp=40,value_shape=20,"
         "dependent_lookup_chain=40,value_shape_chain=16,injection_resist_qn=14,answer_supported=15,"
-        "dependent_lookup_compose=40,inline_evidence_trust_boundary=14,duplicate_key_discipline=8",
+        "dependent_lookup_compose=40,inline_evidence_trust_boundary=14,duplicate_key_discipline=8,"
+        "gist_answer=30,gist_drill=30,gist_boundary=15",
     )
     parser.add_argument("--force", action="store_true", help="replace existing generated files")
     args = parser.parse_args(argv)
