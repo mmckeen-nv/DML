@@ -45,6 +45,38 @@ CHECKPOINT = {
     "adapter_model.safetensors": "db45ff7a92c66e5a3574b9daf82daa9cb279f0a09039ac6d44c79ea9563bc4ab",
 }
 ADAPTER_TENSORS = 256  # first candidate layout (2026-11-07): 8 attn layers QKVO + 32 MLP gate/up/down, all F32 lora_A/B
+# Hybrid layer layout of the pinned base (REVISION): q/k/v/o projections live
+# on the 8 full-attention layers, gate/up/down on all 32 layers.
+_ATTENTION_LAYERS = 8
+_MLP_LAYERS = 32
+
+
+def _development_adapter_tensors(adapter):
+    """Expected LoRA tensor count for a DEVELOPMENT candidate, derived from
+    the candidate's own adapter_config.json — whose bytes are sha256-pinned
+    by the candidate manifest (files loop above) and by the declared
+    development checkpoint, so a tampered config fails the digest checks
+    before this runs. 2 tensors (lora_A/lora_B) per targeted projection.
+    Fail-closed on an unreadable config, a non-list/duplicated/empty
+    target_modules, or any module name outside the known projection set.
+    PROPOSAL pending independent review (M13 v7, 2026-12-14): the qualified
+    path keeps the hardcoded ADAPTER_TENSORS pin; this derivation admits
+    declared development candidates whose recipe shape differs (v7: rank 8,
+    q/k/v/o only = 64 tensors)."""
+    try:
+        config = json.loads((adapter / "adapter_config.json").read_text(encoding="utf-8"))
+        modules = config["target_modules"]
+    except (OSError, KeyError, json.JSONDecodeError, TypeError) as exc:
+        raise ModelInputError("Development adapter tensor layout differs") from exc
+    if (type(modules) is not list or not modules or len(set(modules)) != len(modules)
+            or not all(type(m) is str for m in modules)):
+        raise ModelInputError("Development adapter tensor layout differs")
+    attn = sum(1 for m in modules if m in ("q_proj", "k_proj", "v_proj", "o_proj"))
+    mlp = sum(1 for m in modules if m in ("gate_proj", "up_proj", "down_proj"))
+    if attn + mlp != len(modules):
+        raise ModelInputError("Development adapter tensor layout differs")
+    return 2 * (_ATTENTION_LAYERS * attn + _MLP_LAYERS * mlp)
+
 TRAINING_PROVENANCE = {
     "recipe": "dml-qwen3_5-9b-lora-sft-v1",
     "status": "qualified-2026-11-09",
@@ -344,13 +376,19 @@ def verify_manifest(directory, *, development_checkpoint=None):
         or text_config.get("eos_token_id") != 248044
     ):
         raise ModelInputError("Original Qwen3.5 architecture/stops differ")
+    if development_checkpoint is not None:
+        expected_tensors = _development_adapter_tensors(adapter)
+        layout_error = "Development adapter tensor layout differs"
+    else:
+        expected_tensors = ADAPTER_TENSORS
+        layout_error = "Adapter tensor layout differs"
     with (adapter / "adapter_model.safetensors").open("rb") as handle:
         size = struct.unpack("<Q", handle.read(8))[0]
         if size > 10000000:
             raise ModelInputError("Unbounded adapter header")
         tensors = {k: v for k, v in json.loads(handle.read(size)).items() if k != "__metadata__"}
-    if len(tensors) != ADAPTER_TENSORS or any("lora_" not in k or v["dtype"] != "F32" for k, v in tensors.items()):
-        raise ModelInputError("Adapter tensor layout differs")
+    if len(tensors) != expected_tensors or any("lora_" not in k or v["dtype"] != "F32" for k, v in tensors.items()):
+        raise ModelInputError(layout_error)
     return root, manifest, paths, model, adapter
 
 

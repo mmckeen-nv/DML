@@ -590,3 +590,46 @@ def test_candidate_admission_does_not_require_zero_config_hash(tmp_path):
         assert "adapter hash differs" not in str(exc), (
             "candidate path must not check adapter_config.json against the zero CHECKPOINT placeholder"
         )
+
+
+def test_development_adapter_tensor_derivation(tmp_path):
+    """M13 v7 (2026-12-14, proposal pending independent review): a development
+    candidate's expected LoRA tensor count is derived from its manifest-pinned
+    adapter_config.json (2 tensors per targeted projection; q/k/v/o on the 8
+    full-attention layers, gate/up/down on all 32). The qualified recipe (all
+    7 projections) derives exactly the pinned ADAPTER_TENSORS, and every
+    malformed config fails closed."""
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+
+    def write_config(modules):
+        (adapter / "adapter_config.json").write_text(
+            json.dumps({"peft_type": "LORA", "target_modules": modules})
+        )
+        return consumer_module._development_adapter_tensors(adapter)
+
+    qualified = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+    assert write_config(qualified) == consumer_module.ADAPTER_TENSORS == 256
+    # The M13 v7 recipe: rank 8, q/k/v/o only.
+    assert write_config(["q_proj", "k_proj", "v_proj", "o_proj"]) == 64
+    assert write_config(["q_proj", "v_proj"]) == 32
+    assert write_config(["gate_proj", "up_proj", "down_proj"]) == 192
+    for bad in ([], ["q_proj", "q_proj"], ["q_proj", "lm_head"], "q_proj", None):
+        with pytest.raises(ModelInputError, match="Development adapter tensor layout differs"):
+            write_config(bad)
+    (adapter / "adapter_config.json").write_text("not json")
+    with pytest.raises(ModelInputError, match="Development adapter tensor layout differs"):
+        consumer_module._development_adapter_tensors(adapter)
+    (adapter / "adapter_config.json").unlink()
+    with pytest.raises(ModelInputError, match="Development adapter tensor layout differs"):
+        consumer_module._development_adapter_tensors(adapter)
+
+
+def test_qualified_adapter_layout_pin_unchanged():
+    """The qualified (non-development) path keeps the hardcoded 256-tensor
+    pin and its original error text; only the development-checkpoint path
+    derives the expectation from the candidate config."""
+    assert consumer_module.ADAPTER_TENSORS == 256
+    source = Path(consumer_module.__file__).read_text(encoding="utf-8")
+    assert 'layout_error = "Adapter tensor layout differs"' in source
+    assert 'layout_error = "Development adapter tensor layout differs"' in source
