@@ -16,7 +16,7 @@ import math
 from pathlib import Path
 import re
 import string
-from typing import Callable, Mapping
+from typing import Callable, Mapping, TypeGuard
 from urllib import parse as url_parse
 from urllib import request as http
 
@@ -58,10 +58,10 @@ class SummarizerResponse:
     text: str
     input_tokens: int | None
     output_tokens: int | None
-    usage_source: str
+    usage_source: str | None
 
 
-def _valid_count(value: object) -> bool:
+def _valid_count(value: object) -> TypeGuard[int]:
     return type(value) is int and value >= 0
 
 
