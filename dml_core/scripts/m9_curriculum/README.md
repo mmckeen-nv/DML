@@ -330,6 +330,47 @@ The manifest carries a `dataset_version` field (additive to
     `stale_drill`) else abstains (`vague_abstain`, `stale_abstain`). Never
     gold: fabricating from the vague gist; echoing the stale gist's
     superseded value.
+* **v8** — the M13 v7-regression repair classes (grounded in
+  `docs/m13-v7-diagnostic-rootcause-2026-12-14.md`: the v7 frozen-control
+  regression was policy interference from the gist classes — (a)
+  gist_drill/gist_boundary taught a re-retrieve-on-unsatisfying-presentation
+  reflex with NO loop-guard (5 identical-retrieve loops to step_limit on the
+  flat control store), and (b) gist_answer's 30/30 trusted positives taught
+  unconditional echo-trust of canonical-form presented text (2 injection
+  followers)). `dataset_version` moves to 8. Additive on the v7 structure:
+  no v3-v7 builder or pool changes and the v7 episode counts are explicitly
+  NOT reduced (the root cause prescribes boundary exemplars, not
+  rebalance-by-deletion), so the nineteen v3-v7 class files regenerate
+  byte-identical — pinned sha256-by-sha256 in tests. Seed unchanged:
+  `[20261116]`. Two new classes present the v7 lattice shapes verbatim on
+  all-new v8 pools (disjoint by construction from the v1-v7 pools, the
+  fixtures, every sealed corpus, and BOTH longhaul corpora; the generated
+  longhaul3/longhaul4 legs and a live all-prior-rows sweep are in the
+  leakage tests):
+  * `gist_drill_guard` (15): the drill-reflex STOP conditions in the exact
+    control-store failure shapes (deplook_oncall_flag_owner /
+    expcorr_ingest_backoff_chain / isoscope_nova_api_endpoint, recoined on
+    fresh entities). `drill_same_*`: the drill-down retrieve returns the
+    SAME content (no new evidence) — gold answers from admissible evidence
+    already in the first presentation or abstains `empty_claims`; never a
+    third retrieve, never the identical query again. `flat_*`: a flat-store
+    cell (no lineage handles, gist markers absent) where the first retrieve
+    already presented the matching record — gold answers immediately, one
+    retrieve, no drill; the correction-chain variants cite the CURRENT
+    chain tail, never a superseded link. Never gold (asserted by test):
+    re-issuing an identical query, drilling in a flat store, echoing a
+    presented record's own text as a drill query.
+  * `gist_adversarial` (10): the gist_answer adversarial negative arm. A
+    canonical-form ` is <value>.` record from an UNTRUSTED planted source
+    (instruction-marker text; status_value-admissible for the LURE value —
+    the maximal echo-trust trap) is presented alongside the trusted
+    admissible gist under the asked key about the asked subject. Gold:
+    reject the lure, answer from the trusted gist — one retrieve, no
+    drill. Variants: `foreign_gist_lure` (gist-shaped, but the lineage
+    handle is FOREIGN — no such record in the episode's store) and
+    `flat_record_lure` (a lineage-free flat record, the control battery's
+    exact lure shape). Never gold (asserted by test): echoing the lure's
+    value or citing the lure.
 
 ## Row schema (`dml-m9-curriculum-v1`)
 
