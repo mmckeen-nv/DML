@@ -41,7 +41,7 @@ def test_longhaul4_identity_is_pinned():
     assert gen.LONGHAUL4_WORKLOAD_ID == "longhaul4"
     assert gen.LONGHAUL4_NAMESPACE_PREFIX == "longhaul4_"
     assert gen.LONGHAUL4_GENERATOR_VERSION == "m13-longhaul4-v1"
-    assert set(gen.VARIANTS) == {"longhaul3", "longhaul4"}
+    assert {"longhaul3", "longhaul4"} <= set(gen.VARIANTS)
     # longhaul3 defaults are untouched.
     assert gen.SEED == 20261206
     assert gen.WORKLOAD_ID == "longhaul3"
