@@ -28,6 +28,24 @@ MERGE_SCOPE_KEYS = (
     "source_trust", "memory_state", "claim_key", "expires_at",
 )
 
+# M14 Track A (charter 2026-12-14): the declared compaction policy.
+# ``eager`` is the historical behavior and the default — byte-unchanged:
+# write paths cache a generated summary at ingest/merge, and every aging pass
+# compacts every sub-threshold active node, re-compacting earlier gists up
+# the abstraction ladder. ``lazy`` stores verbatim level-0 records (no
+# write-path summarizer call at all) and compacts a node exactly once — when
+# decay first crosses the coldness threshold — with any crossing the aging
+# schedule never witnessed deferred to the explicit idle-batch window
+# (``compact_idle_batch``). Every summarizer call the store issues is
+# attributed to its trigger in the store's compaction log.
+COMPACTION_POLICY_EAGER = "eager"
+COMPACTION_POLICY_LAZY = "lazy"
+COMPACTION_POLICIES = (COMPACTION_POLICY_EAGER, COMPACTION_POLICY_LAZY)
+TRIGGER_INGEST = "ingest"
+TRIGGER_AGING_THRESHOLD = "aging_threshold"
+TRIGGER_IDLE_BATCH = "idle_batch"
+COMPACTION_TRIGGERS = (TRIGGER_INGEST, TRIGGER_AGING_THRESHOLD, TRIGGER_IDLE_BATCH)
+
 
 def _merge_disabled(meta: Dict) -> bool:
     return (
@@ -124,6 +142,7 @@ class MemoryStore:
         scope_cache_bytes: int = 64 * 1024 * 1024,
         aging_callback: Optional[Callable[[], None]] = None,
         vector_backend: VectorBackend | None = None,
+        compaction_policy: str = COMPACTION_POLICY_EAGER,
     ) -> None:
         self.summarizer = summarizer
         self.beta_a = beta_a
@@ -162,8 +181,21 @@ class MemoryStore:
         self._vector_backend = vector_backend if vector_backend is not None else get_vector_backend()
         self._aging_thread: Optional[threading.Thread] = None
         self._aging_callback = aging_callback
+        self._compaction_log: List[Dict] = []
+        self.compaction_policy = compaction_policy  # the setter is the fail-closed check
         if start_aging_loop:
             self.start_aging()
+
+    @property
+    def compaction_policy(self) -> str:
+        """The declared compaction policy (M14): ``eager`` or ``lazy``."""
+        return self._compaction_policy
+
+    @compaction_policy.setter
+    def compaction_policy(self, value: str) -> None:
+        if value not in COMPACTION_POLICIES:
+            raise ValueError(f"compaction policy must be one of {COMPACTION_POLICIES!r}")
+        self._compaction_policy = value
 
     def start_aging(self) -> None:
         if not (self._aging_thread and self._aging_thread.is_alive()):
@@ -582,18 +614,41 @@ class MemoryStore:
                 )
             ]
 
-    def decay_step(self, now: Optional[float] = None) -> None:
+    def decay_step(self, now: Optional[float] = None, *,
+                   compaction_trigger: str = TRIGGER_AGING_THRESHOLD) -> None:
         """Public hook used in tests to simulate ageing.
 
         One pass at one effective time: decay, then abstraction. Repeating a
         pass at the same effective time changes no records and makes no model
-        calls (F2 idempotence).
+        calls (F2 idempotence). ``compaction_trigger`` names the ledger
+        attribution for any summarizer calls this pass issues (M14); the
+        aging loop's default is ``aging_threshold``.
         """
 
         now = time.time() if now is None else now
         with self._lock:
             self._apply_decay(now=now)
-            self._abstract_low_fidelity(now=now)
+            self._abstract_low_fidelity(now=now, trigger=compaction_trigger)
+
+    def compact_idle_batch(self, now: Optional[float] = None) -> List[int]:
+        """M14 lazy policy: the idle maintenance window, one batched pass.
+
+        Decays the lattice to ``now`` and compacts every currently-cold
+        uncompacted node in a single batch, attributing each summarizer call
+        to the ``idle_batch`` trigger. This is the entry point a runner
+        invokes between the ingestion/aging phases and the query phase — the
+        "maintenance routine while idle". Ordering invariant: after it
+        returns, every active cold node below the abstraction ceiling
+        (``level < K``) is a compacted gist, so cold arcs serve gists when
+        the first query runs. Returns the compacted source ids; a replay at
+        the same ``now`` compacts nothing (the decay/abstraction idempotence
+        markers still bind).
+        """
+
+        now = time.time() if now is None else now
+        with self._lock:
+            self._apply_decay(now=now)
+            return self._abstract_low_fidelity(now=now, trigger=TRIGGER_IDLE_BATCH)
 
     # ------------------------------------------------------------------
     # internal helpers
@@ -869,9 +924,19 @@ class MemoryStore:
                     source_ids.add(str(metadata["source"]))
             best.meta["source_ids"] = sorted(source_ids)
             combined_text = f"{best.text}\n{text}".strip()
-            summary = self.summarizer.summarize(combined_text, max_len=256)
-            summary = summary or combined_text[:253] + "..."
-            best.meta["summary"] = summary
+            best_meta = best.meta if best.meta is not None else {}
+            best.meta = best_meta
+            if self._compaction_policy == COMPACTION_POLICY_LAZY:
+                # Lazy write path (M14): no merge compaction call; the merged
+                # node serves its verbatim combined text until a maintenance
+                # trigger compacts it.
+                best_meta.pop("summary", None)
+            else:
+                summary = self._summarize_and_log(combined_text, max_len=256,
+                                                  trigger=TRIGGER_INGEST,
+                                                  item_id=best.id)
+                summary = summary or combined_text[:253] + "..."
+                best_meta["summary"] = summary
             best.text = combined_text
             best.embedding = (best.embedding + embedding) / 2.0
             best.timestamp = time.time()
@@ -973,10 +1038,23 @@ class MemoryStore:
             item.level = max(int(item.level), level)
             meta["_aged_at"] = now
 
-    def _abstract_low_fidelity(self, now: Optional[float] = None) -> None:
+    def _abstract_low_fidelity(self, now: Optional[float] = None, *,
+                               trigger: str = TRIGGER_AGING_THRESHOLD) -> List[int]:
+        """One abstraction pass; returns the compacted source ids (M14).
+
+        Eager policy (default, unchanged): every sub-threshold active node
+        below the abstraction ceiling is compacted, including gists created
+        by earlier passes — the ladder climbs one rung per pass. Lazy policy:
+        a node compacts exactly once, at the pass or idle window that first
+        witnesses its coldness crossing; an already-compacted gist
+        (``meta.abstracted_from`` set) is never re-compacted.
+        """
+        if trigger not in COMPACTION_TRIGGERS:
+            raise ValueError(f"compaction trigger must be one of {COMPACTION_TRIGGERS!r}")
         now = time.time() if now is None else now
         gists: Dict[int, MemoryItem] = {}
         archived: Dict[int, MemoryItem] = {}
+        compacted: List[int] = []
         for item in list(self._items):
             meta = item.meta if item.meta is not None else {}
             item.meta = meta
@@ -986,7 +1064,13 @@ class MemoryStore:
                 continue
             if item.fidelity >= self.tau_s or item.level >= self.K:
                 continue
-            summary_text = self._generate_summary(item.text, max_len=256)
+            if (self._compaction_policy == COMPACTION_POLICY_LAZY
+                    and meta.get("abstracted_from") is not None):
+                # Lazy: this node already compacted at its crossing; later
+                # passes and idle windows never re-compact the gist.
+                continue
+            summary_text = self._generate_summary(item.text, max_len=256,
+                                                  trigger=trigger, item_id=item.id)
             if not summary_text:
                 summary_text = item.text[:253] + "..."
             source_ids = list(dict.fromkeys([item.id, *item.summary_of]))
@@ -1021,8 +1105,9 @@ class MemoryStore:
             )
             gists[item.id] = gist
             archived[item.id] = copy.deepcopy(item)
+            compacted.append(item.id)
         if not gists:
-            return
+            return compacted
         # Replace each abstracted source in the active projection with its
         # gist; the source survives only as an immutable lineage archive.
         self._items = [gists.get(item.id, item) for item in self._items]
@@ -1033,6 +1118,7 @@ class MemoryStore:
             self._register_lineage(gist)
         self._invalidate_embedding_cache()
         self._enforce_capacity()
+        return compacted
 
     # ------------------------------------------------------------------
     # lineage and quality helpers
@@ -1131,13 +1217,84 @@ class MemoryStore:
                 return
         if meta.get("skip_summary"):
             return
-        summary = self.summarizer.summarize(text, max_len=256)
+        if self._compaction_policy == COMPACTION_POLICY_LAZY:
+            # Lazy ingest (M14): the node stores its verbatim event text and
+            # serves it (via the cached_summary text fallback) until a
+            # compaction trigger fires. No summarizer call on the write path.
+            return
+        summary = self._summarize_and_log(text, max_len=256,
+                                          trigger=TRIGGER_INGEST,
+                                          item_id=item.id)
         if not summary:
             summary = text[:253] + "..."
         item.meta["summary"] = summary
 
-    def _generate_summary(self, text: str, *, max_len: int) -> str:
+    def _summarize_and_log(self, text: str, *, max_len: int, trigger: str,
+                           item_id: Optional[int] = None) -> str:
+        """Issue one summarizer call and attribute it to its trigger (M14)."""
+        if trigger not in COMPACTION_TRIGGERS:
+            raise ValueError(f"compaction trigger must be one of {COMPACTION_TRIGGERS!r}")
         summary = self.summarizer.summarize(text, max_len=max_len)
+        self._record_summarizer_call(trigger, item_id)
+        return summary
+
+    def _record_summarizer_call(self, trigger: str, item_id: Optional[int]) -> None:
+        """Append one compaction-log entry for the call just issued.
+
+        Token counts are copied only from consumer-reported usage; a call
+        without reported usage is logged with ``usage_known: False`` and is
+        never estimated (the adapter's metering ledger holds the authoritative
+        known/unknown accounting; this log is the per-call trigger
+        attribution cross-checked against it).
+        """
+        usage = getattr(self.summarizer, "last_usage", None)
+        if usage is None:
+            runner = getattr(self.summarizer, "runner", None)
+            usage = getattr(runner, "last_usage", None)
+        entry: Dict[str, Any] = {"trigger": trigger, "item_id": item_id,
+                                 "usage_known": False}
+        if isinstance(usage, dict):
+            input_tokens = usage.get("input_tokens")
+            output_tokens = usage.get("output_tokens")
+            if type(input_tokens) is int and input_tokens >= 0 \
+                    and type(output_tokens) is int and output_tokens >= 0:
+                entry["input_tokens"] = input_tokens
+                entry["output_tokens"] = output_tokens
+                entry["usage_known"] = True
+        self._compaction_log.append(entry)
+
+    def compaction_trigger_log(self) -> List[Dict]:
+        """A detached copy of the per-call compaction trigger log (M14)."""
+        with self._lock:
+            return copy.deepcopy(self._compaction_log)
+
+    def compaction_trigger_report(self) -> Dict:
+        """Per-trigger call/token attribution over the compaction log (M14).
+
+        Mirrors the metering ledger's known/unknown convention: a trigger's
+        token totals are None whenever any of its calls has unknown usage.
+        """
+        with self._lock:
+            log = copy.deepcopy(self._compaction_log)
+        triggers = {}
+        for trigger in COMPACTION_TRIGGERS:
+            entries = [entry for entry in log if entry["trigger"] == trigger]
+            unknown = sum(1 for entry in entries if not entry["usage_known"])
+            triggers[trigger] = {
+                "calls": len(entries),
+                "unknown_usage_calls": unknown,
+                "input_tokens": (None if unknown else
+                                 sum(entry["input_tokens"] for entry in entries)),
+                "output_tokens": (None if unknown else
+                                  sum(entry["output_tokens"] for entry in entries)),
+            }
+        return {"calls": len(log), "triggers": triggers}
+
+    def _generate_summary(self, text: str, *, max_len: int,
+                          trigger: str = TRIGGER_AGING_THRESHOLD,
+                          item_id: Optional[int] = None) -> str:
+        summary = self._summarize_and_log(text, max_len=max_len, trigger=trigger,
+                                          item_id=item_id)
         if summary:
             return summary
         if len(text) <= max_len:
