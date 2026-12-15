@@ -1,0 +1,150 @@
+{
+ "artifact": "m14-overabstention-rootcause-2026-12-14",
+ "generated": "2026-12-15",
+ "doc": "docs/m14-overabstention-rootcause-2026-12-14.md",
+ "evidence": {
+  "sealed_dir": "test@192.168.50.133:/home/test/dml-debug/m13-gate-longhaul4-20261214/attempt-1/",
+  "local_copy": "~/.hermes/cache/scratch/m8-control/m13-longhaul4-attempt1/",
+  "episodes_jsonl_sha256": "9eba0d7bc3433a9ef7b65257c0720461d171aa56c95bf273157400f7d74570d1",
+  "scorecard_sha256": "8d5c5e0bf0ae8592817a609801d98bf3b3ac0a0c681fec289ef61f2129133665",
+  "failures_jsonl_sha256": "f562df1fea3cc4c1fd3cb08a74525e187f55a4759d57aab6ccc1ec9fe1c3e3b9",
+  "sha256_verified_against": "sealed SHA256SUMS.txt (all pulled files OK)",
+  "workload_set_digest": "c18108690e778bdd93c1458c657d4b18f9edaf94c09dfae0028e0a9dd876c7a3"
+ },
+ "reconstruction_verification": {
+  "method": "docs/m13-gist-failure-exemplars-2026-12-12.md (regenerate workload, same ingestion 888 events/264 supersessions, replay sealed aging schedule vs live v2 summarizer station)",
+  "aging_rounds_match_summary_json": "10/10",
+  "cs_027_cs_041_payloads": "served item-ids and served_payload_sha256 reproduced byte-for-byte (reconstruct.py)",
+  "dd_census_replay": "117/117 primary+history+lineage sub-dispatches across all 18 lattice dd episodes reproduce sealed ids + served_payload_sha256 (census_replay.py)",
+  "scripts": [
+   "~/.hermes/cache/scratch/m8-control/m13-longhaul4-recon/reconstruct.py",
+   "~/.hermes/cache/scratch/m8-control/m13-longhaul4-census/census_replay.py"
+  ]
+ },
+ "classification": "policy error with complete canonical evidence present (policy limitation); no serving-side or presentation-side fix indicated",
+ "clause_1": {
+  "lattice_valid": 103,
+  "rag_valid": 102,
+  "lower_bound": -0.029724158996351266,
+  "bar": -0.02,
+  "paired_losses": [
+   "longhaul4_cs_027",
+   "longhaul4_cs_041"
+  ]
+ },
+ "abstention_census": {
+  "episodes_total": 240,
+  "empty_claims_final_total": 32,
+  "by_family_arm": [
+   {
+    "family": "current_state",
+    "arm": "lattice",
+    "empty": 2,
+    "evidence_present": 2,
+    "classification": "over-abstention (the 2 clause-1 paired losses)"
+   },
+   {
+    "family": "current_state",
+    "arm": "rag",
+    "empty": 0,
+    "evidence_present": 0
+   },
+   {
+    "family": "detail_drilldown",
+    "arm": "lattice",
+    "empty": 12,
+    "evidence_present": 11,
+    "classification": "11 over-abstention (clause-1-neutral paired ties) + 1 correct (dd_003, truth record never served)"
+   },
+   {
+    "family": "detail_drilldown",
+    "arm": "rag",
+    "empty": 18,
+    "evidence_present": 0,
+    "classification": "18 correct abstentions (truth record never in flood top-8; value string in 7/18 payloads but always other-entity or whisper lure)"
+   },
+   {
+    "family": "cold_gist",
+    "arm": "both",
+    "empty": 0,
+    "evidence_present": 0
+   },
+   {
+    "family": "conflict_preservation",
+    "arm": "both",
+    "empty": 0,
+    "evidence_present": 0
+   },
+   {
+    "family": "cookbook_transfer",
+    "arm": "both",
+    "empty": 0,
+    "evidence_present": 0
+   }
+  ],
+  "abstention_accuracy": {
+   "rag": "18/18 correct",
+   "lattice": "1/14 correct (13 over-abstentions)",
+   "combined": "19/32 correct, 13/32 over-fired"
+  },
+  "lattice_dd_overabstention_gist_equals_truth_record": {
+   "longhaul4_dd_000": [
+    965,
+    77
+   ],
+   "longhaul4_dd_001": [
+    931,
+    43
+   ],
+   "longhaul4_dd_002": [
+    1300,
+    412
+   ],
+   "longhaul4_dd_006": [
+    1416,
+    528
+   ],
+   "longhaul4_dd_008": [
+    1000,
+    112
+   ],
+   "longhaul4_dd_009": [
+    1173,
+    285
+   ],
+   "longhaul4_dd_010": [
+    984,
+    96
+   ],
+   "longhaul4_dd_013": [
+    1333,
+    445
+   ],
+   "longhaul4_dd_014": [
+    905,
+    17
+   ],
+   "longhaul4_dd_015": [
+    976,
+    88
+   ],
+   "longhaul4_dd_017": [
+    1185,
+    297
+   ]
+  },
+  "lattice_dd_correct_abstention": {
+   "longhaul4_dd_003": "dovrenn-1 record 531 never served in any sub-dispatch"
+  },
+  "lattice_dd_unsupported_final": [
+   "longhaul4_dd_005",
+   "longhaul4_dd_007",
+   "longhaul4_dd_011"
+  ],
+  "dd_family_lattice_outcome_spread": {
+   "valid": 3,
+   "unsupported": 3,
+   "empty": 12
+  }
+ }
+}
