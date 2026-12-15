@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -433,6 +434,21 @@ class ScriptedSummarizer(Summarizer):
         return text  # lossless: gist text keeps the source sentences
 
 
+class WordTokenizer:
+    """Deterministic word-count tokenizer double (NOT utils.estimate_tokens).
+
+    encode() returns the whitespace-split word list, so a metered
+    served_tokens value is the exact word count of the served payload text —
+    distinguishable from the char/4 estimator-derived read_split secondary
+    report, which is the point of the metering-correctness proofs.
+    """
+
+    digest = "f" * 64
+
+    def encode(self, text, *, add_special_tokens=False):
+        return text.split()
+
+
 class Qwen3MatrixConsumer(ScriptedConsumer):
     """Scripted double under the qwen3-sft-v1 runtime identity; no model.
 
@@ -440,7 +456,10 @@ class Qwen3MatrixConsumer(ScriptedConsumer):
     count), so the RAG flood arm reports more input tokens than the
     gist-first lattice arm — the dependent variable the clause-2 ratio reads.
     The execute step reports exactly the dispatched artifact's counts (the
-    episode contract requires them to match).
+    episode contract requires them to match). ``_tokenizer`` is the
+    word-count double the served-payload meter derives from (M13 amendment
+    3): the derivation path is the same one the real admitted consumer takes
+    (``_tokenizer.encode`` + ``_tokenizer_digest``).
     """
 
     runtime_identity = "dml-qwen3-sft-action-runtime-v1:" + "e" * 64
@@ -454,6 +473,8 @@ class Qwen3MatrixConsumer(ScriptedConsumer):
             "manifest_sha256": "c" * 64,
             "adapter_sha256": runner.ADAPTER_SHA256,
         }
+        self._tokenizer = WordTokenizer()
+        self._tokenizer_digest = WordTokenizer.digest
 
     def compile(self, messages, tools, *, output_reserved_tokens):
         from daystrom_dml.contracts.model_input import (
@@ -686,13 +707,178 @@ def test_token_accounting_consumers_reports(mini_workload, tmp_path):
         assert row["input_tokens"] == expected_in
         assert row["output_tokens"] == expected_out
         assert row["read_tokens"] == expected_in + expected_out
-    # The flood arm pays at least the lattice's prompt cost overall.
-    clause2 = gate.clause2_read_cost(matrix["rows"], runner.load_workload(mini_workload)[2])
+    # The flood arm pays at least the lattice's prompt cost overall (the
+    # informational pre-amendment quantity), and the re-scoped clause-2
+    # served-evidence quantity is fully consumer-metered (never estimated).
+    manifest = runner.load_workload(mini_workload)[2]
+    totals = gate.total_read_tokens(matrix["rows"])
+    assert totals["rag_to_lattice_ratio"] is not None
+    assert totals["rag_to_lattice_ratio"] >= 1.0
+    clause2 = gate.clause2_read_cost(matrix["rows"], manifest)
     ratio = clause2["observed"]["rag_to_lattice_ratio"]
     assert ratio is not None and ratio >= 1.0
+    assert clause2["observed"]["token_counts_estimated"] is False
 
 
-def test_unknown_policy_usage_makes_row_and_clause2_unknown(mini_workload, tmp_path):
+def test_served_payload_metering_matrix_wide(mini_workload, tmp_path):
+    """M13 amendment 3: every dispatch record of BOTH arms carries the
+    consumer-tokenizer served-payload metering (count + payload digest +
+    tokenizer identity, token_counts_estimated False), and the episode rows
+    aggregate it per arm per episode."""
+    events, queries, manifest, _ = runner.load_workload(mini_workload)
+    matrix = run_mini(mini_workload, tmp_path)
+    tokenizer_identity = "tokenizer-sha256:" + WordTokenizer.digest
+    event_texts = {str(e["record_id"]): e["text"].strip() for e in events}
+    for row in matrix["rows"]:
+        assert row["retrievals"], row["query_id"]
+        served_sum = 0
+        for dispatch in row["retrievals"]:
+            assert dispatch["served_token_counts_estimated"] is False
+            assert dispatch["served_tokenizer"] == tokenizer_identity
+            assert type(dispatch["served_tokens"]) is int
+            assert re.fullmatch(r"[0-9a-f]{64}", dispatch["served_payload_sha256"])
+            served_sum += dispatch["served_tokens"]
+            if row["arm"] == "rag":
+                # The flood payload text is exactly the served records'
+                # stripped texts; the metered count is its exact word count.
+                payload = runner.SERVED_PAYLOAD_JOINER.join(
+                    event_texts[item_id] for item_id in dispatch["items"])
+                assert dispatch["served_tokens"] == len(payload.split())
+                assert dispatch["served_payload_sha256"] == \
+                    hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        # Episode-row aggregation: the metered split sums the dispatches and
+        # is NOT the estimator-derived secondary report (which stays flagged).
+        assert row["read_split"]["served_tokens_metered"] == served_sum
+        assert row["read_split"]["served_token_counts_estimated"] is False
+        assert row["read_split"]["token_counts_estimated"] is True
+        value, estimated = gate.episode_served_tokens(row)
+        assert value == served_sum and estimated is False
+    # Per-arm attribution is the clause-2 sum; the flood arm serves more
+    # payload words than gist-first in this workload.
+    totals = gate.served_read_token_totals(matrix["rows"])
+    assert totals["rag"]["served_read_tokens"] > totals["lattice"]["served_read_tokens"]
+    assert totals["lattice"]["token_counts_estimated"] is False
+    assert totals["rag"]["token_counts_estimated"] is False
+
+
+def test_served_metering_direct_backends_all_paths():
+    """Dispatch-level exactness on every lattice path (primary, history,
+    lineage) and the rag flood path, with the consumer-tokenizer meter."""
+    meter = (lambda text: len(text.split()), "tokenizer-sha256:" + "f" * 64)
+
+    class FakeItem:
+        def __init__(self, id, text):
+            self.id, self.text = id, text
+            self.meta, self.timestamp = {}, 0.0
+            self.level, self.fidelity, self.salience = 0, 1.0, 1.0
+
+        def cached_summary(self, max_len=128):
+            return self.text
+
+    class FakeAdapter:
+        def __init__(self):
+            self.store = SimpleNamespace(
+                lineage_drilldown=lambda gist_id, **scope: [
+                    FakeItem(900, "lineage source one"), FakeItem(901, "lineage source two")])
+
+        def _context_summary_chars(self):
+            return 10_000
+
+        def retrieve_context(self, query, top_k=10, as_of=None,
+                             include_quarantined=False, **scope):
+            if include_quarantined:
+                return {"items": [{"id": "800", "text": "history payload words"}],
+                        "top_k": None, "serving": None, "cost": {}}
+            return {"items": [{"id": "700", "text": "gist one"}, {"id": "701", "text": "gist two"}],
+                    "top_k": top_k,
+                    "serving": {"items": [{"id": 700, "serving": "gist"},
+                                          {"id": 701, "serving": "gist"}]},
+                    "cost": {}}
+
+    query = {"class": "detail_drilldown", "target_facts": ["some_fact_key"]}
+    backend = runner.LatticeRetrieveBackend(FakeAdapter(), query, served_meter=meter)
+    backend.retrieve_context("the question", top_k=10, as_of=0.0,
+                             tenant_id="t", client_id=None, session_id=None,
+                             instance_id=None)
+    by_via = {d["via"]: d for d in backend.dispatches}
+    assert set(by_via) == {"primary", "history", "lineage"}
+    assert by_via["primary"]["served_tokens"] == len("gist one\ngist two".split())
+    assert by_via["history"]["served_tokens"] == 3
+    assert by_via["lineage"]["served_tokens"] == 6
+    for dispatch in backend.dispatches:
+        assert dispatch["served_token_counts_estimated"] is False
+        assert dispatch["served_tokenizer"] == meter[1]
+
+    class FakeStore:
+        embedding_identity, dimensions = "fake-embedder", 4
+
+        def retrieve(self, vector, *, scope, now, top_k, token_budget,
+                     count_tokens, render_records):
+            return SimpleNamespace(
+                records=[{"record_id": 0}, {"record_id": 1}],
+                token_count=9, context="rendered")
+
+    records = [{"id": 0, "text": "first record text",
+                "timestamp": 0.0, "level": 0, "fidelity": 1.0, "salience": 1.0,
+                "meta": {"m12_record_id": 0}, "embedding": [0.0]},
+               {"id": 1, "text": "second record text here",
+                "timestamp": 0.0, "level": 0, "fidelity": 1.0, "salience": 1.0,
+                "meta": {"m12_record_id": 1}, "embedding": [0.0]}]
+    rag = runner.RagRetrieveBackend(FakeStore(), embedder=SimpleNamespace(embed=lambda q: [0.0]),
+                                    records=records, served_meter=meter)
+    rag.retrieve_context("the question", top_k=8, as_of=0.0,
+                         tenant_id="t", client_id=None, session_id=None, instance_id=None)
+    flood = rag.dispatches[0]
+    assert flood["via"] == "flood"
+    assert flood["served_tokens"] == len("first record text\n\nsecond record text here".split())
+    assert flood["served_payload_sha256"] == hashlib.sha256(
+        "first record text\n\nsecond record text here".encode("utf-8")).hexdigest()
+    assert flood["served_token_counts_estimated"] is False
+
+
+def test_served_metering_fail_closed_without_consumer_tokenizer(mini_workload, tmp_path):
+    """A consumer with no tokenizer cannot run the matrix (amendment 3
+    metering hardening): RunnerError before any episode is constructed."""
+    events, queries, manifest, event_bytes = runner.load_workload(mini_workload)
+
+    class TokenizerlessConsumer(Qwen3MatrixConsumer):
+        def __init__(self, actions):
+            super().__init__(actions)
+            del self._tokenizer
+            del self._tokenizer_digest
+
+    with pytest.raises(runner.RunnerError, match="exposes no tokenizer"):
+        runner.run_policy_matrix(
+            events, queries, manifest, event_bytes=event_bytes,
+            consumer=TokenizerlessConsumer(scripted_actions(queries)),
+            state_dir=tmp_path / "state", summarizer=ScriptedSummarizer(),
+            clock=fixed_clock, lifecycle_reader=ledger_reader,
+            zero_lifecycle=zero_ledger, lifecycle_delta=ledger_delta)
+
+
+def test_served_meter_injected_seam(mini_workload, tmp_path):
+    """The injected (callable, identity) seam meters every dispatch (the
+    offline/test path; the real run derives the meter from the consumer)."""
+    events, queries, manifest, event_bytes = runner.load_workload(mini_workload)
+    matrix = runner.run_policy_matrix(
+        events, queries, manifest, event_bytes=event_bytes,
+        consumer=Qwen3MatrixConsumer(scripted_actions(queries)),
+        state_dir=tmp_path / "state", summarizer=ScriptedSummarizer(),
+        clock=fixed_clock, lifecycle_reader=ledger_reader,
+        zero_lifecycle=zero_ledger, lifecycle_delta=ledger_delta,
+        served_token_meter=(lambda text: 7, "test-meter-identity"))
+    for row in matrix["rows"]:
+        for dispatch in row["retrievals"]:
+            assert dispatch["served_tokens"] == 7
+            assert dispatch["served_tokenizer"] == "test-meter-identity"
+
+
+def test_unknown_policy_usage_makes_row_and_total_report_unknown(mini_workload, tmp_path):
+    """Unknown POLICY usage still fails the row's token accounting closed and
+    voids the informational pre-amendment total-token ratio — but it does NOT
+    touch the re-scoped clause 2 (M13 amendment 3): served-payload tokens are
+    metered at dispatch with the consumer tokenizer, independent of the
+    policy call usage fields."""
     class UnknownOnceConsumer(Qwen3MatrixConsumer):
         def execute(self, artifact):
             result = super().execute(artifact)
@@ -709,16 +895,30 @@ def test_unknown_policy_usage_makes_row_and_clause2_unknown(mini_workload, tmp_p
     assert first["terminal_status"] == "model_error"
     assert first["input_tokens"] is None and first["read_tokens"] is None
     assert first["output_tokens"] is None
-    clause2 = gate.clause2_read_cost(matrix["rows"], runner.load_workload(mini_workload)[2])
-    assert clause2["observed"]["rag_to_lattice_ratio"] is None
-    assert clause2["pass"] is False
+    manifest = runner.load_workload(mini_workload)[2]
+    # The informational pre-amendment quantity goes unknown (never zero-filled).
+    totals = gate.total_read_tokens(matrix["rows"])
+    assert totals["rag_to_lattice_ratio"] is None
     # The failed lattice episode and its paired RAG row (which consumed the
     # desynced script) are both unknown; every later episode is fully metered.
-    assert clause2["observed"]["unknown_rows"] == [
+    assert totals["unknown_rows"] == [
         {"query_id": first["query_id"], "arm": "lattice"},
         {"query_id": first["query_id"], "arm": "rag"}]
     later = matrix["rows"][2:]
     assert later and all(r["read_tokens"] is not None for r in later)
+    # Clause 2 is the served-evidence quantity now: the failed episodes made
+    # no retrieval dispatch (served 0, known), so the served ratio is computed
+    # from the dispatch records regardless of the policy-usage unknown.
+    assert first["retrievals"] == []
+    clause2 = gate.clause2_read_cost(matrix["rows"], manifest)
+    assert clause2["observed"]["unknown_rows"] == []
+    assert clause2["observed"]["rag_to_lattice_ratio"] is not None
+    assert clause2["observed"]["token_counts_estimated"] is False
+    # And the same lands in the clause-5 ledger block.
+    clause5 = matrix["economics"]["clause5"]
+    assert clause5["policy_total_read_tokens"]["rag_to_lattice_ratio"] is None
+    assert clause5["served_evidence_break_even"]["served_read_tokens"]["rag"] \
+        is not None
 
 
 def test_determinism_byte_identical_rows(mini_workload, tmp_path):
@@ -812,11 +1012,14 @@ def test_cli_end_to_end_offline(mini_workload, tmp_path, monkeypatch, capsys):
         lifecycle_reader=ledger_reader, zero_lifecycle=zero_ledger,
         lifecycle_delta=ledger_delta, decisive=False)
     output = capsys.readouterr().out
-    # The 28-query miniature is honestly scored: clauses 3-4 pass; clause 1's
-    # paired-trinomial bound cannot clear -0.02 at n=28 and clause 2's 1.25
-    # ratio does not hold without a binding RAG flood (both proven at the
-    # decisive mix in the scorer tests; a manual 240-episode run at the
-    # decisive mix passed clauses 1 and 3 through this same machinery).
+    # The 28-query miniature is honestly scored: clauses 2-4 pass; clause 1's
+    # paired-trinomial bound cannot clear -0.02 at n=28. Clause 2 is the
+    # re-scoped served-evidence quantity (M13 amendment 3): the gist-first
+    # arm serves fewer payload words than the RAG flood under the
+    # word-count tokenizer double, so the 1.25 bar clears here (the
+    # PASS/FAIL boundaries are pinned at the decisive mix in the scorer
+    # tests; a manual 240-episode run at the decisive mix passed clauses 1
+    # and 3 through this same machinery).
     assert code == 1, output
     report = json.loads(output)
     assert report["episodes"] == 56 and report["overall"] == "FAIL", output
@@ -835,7 +1038,12 @@ def test_cli_end_to_end_offline(mini_workload, tmp_path, monkeypatch, capsys):
     scorecard = json.loads((out_dir / "scorecard.json").read_text())
     assert scorecard["overall"] == "FAIL"
     assert [scorecard["clauses"][f"clause_{i}"]["pass"] for i in (1, 2, 3, 4)] == \
-        [False, False, True, True]
+        [False, True, True, True]
+    # The re-scoped clause 2 is consumer-metered, never estimated.
+    assert scorecard["clauses"]["clause_2"]["observed"]["token_counts_estimated"] is False
+    # Every streamed episode row carries the per-dispatch served metering.
+    assert all("served_tokens" in d and d["served_token_counts_estimated"] is False
+               for r in rows for d in r["retrievals"])
     assert scorecard["clauses"]["clause_4"]["floors"]["control_regression"]["observed"][
         "recomputed_verdict"] == "PASS 6/6"
     # SHA256SUMS verifies over every regular evidence file.

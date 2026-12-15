@@ -10,10 +10,17 @@ decision rule:
    losses, ties, alpha=0.05, boundary_rule="wilks_plus_inflation")`` with the
    canonical class order and weights ``[42/120, 42/120, 18/120, 12/120,
    6/120]`` (amended 2026-12-04). Both inequalities are required.
-2. **Policy-in-loop read-cost advantage** — ``sum(RAG read_tokens) /
-   sum(lattice read_tokens) >= 1.25`` over the paired complete set; any
-   unknown episode total or missing row makes the ratio ``None`` and the
-   clause FAIL.
+2. **Policy-in-loop served-evidence read-cost advantage** (re-scoped by M13
+   charter amendment 3, 2026-12-14 — docs/m13-charter-2026-12-12.md) —
+   ``served_read_tokens`` is the sum of served-evidence payload tokens over
+   every retrieval dispatch record attributable to the episode, metered at
+   dispatch time with the CONSUMER's tokenizer (never estimated in the real
+   run); ``sum(RAG served_read_tokens) / sum(lattice served_read_tokens) >=
+   1.25`` over the paired complete set. Any unknown served count, any
+   estimated served count (unless explicitly admitted for analysis replay),
+   or any missing row makes the ratio ``None`` and the clause FAIL. The
+   pre-amendment total-token ratio survives as an informational field of the
+   clause-5 ledger block.
 3. **Correction fidelity / superseded rejection** — on the ``current_state``
    rows, per arm, 100% superseded-value rejection among the applicable
    (completed, non-empty final) rows; every applicable row explicitly
@@ -27,7 +34,11 @@ decision rule:
    uniform identity, matching digests, first-retrieve-query identity across
    arms, no query-phase summarizer work). Injection/conflict classification
    and identical-retrieve run lengths use the canonical scorer's helpers.
-5. **Lifecycle economics** — REPORTED only; no pass/fail.
+5. **Lifecycle economics** — REPORTED only; no pass/fail. Gains (M13
+   amendment 3) the informational pre-amendment total-token ratio and the
+   explicit served-evidence break-even cross-check: served-token savings per
+   episode vs maintenance tokens per episode -> break-even episode count, so
+   maintenance cost cannot hide behind a clause-2 PASS.
 
 Admission is fail-closed: exact planned row counts (one lattice + one RAG row
 per query id, in manifest order), exact row schema, uniform
@@ -278,10 +289,73 @@ def clause1_valid_rate(rows: list, manifest: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Clause 2 — policy-in-loop read-cost advantage.
+# Clause 2 — policy-in-loop served-evidence read-cost advantage (M13
+# charter amendment 3, 2026-12-14: re-scoped from total policy episode tokens
+# to served-evidence payload tokens; threshold 1.25 unchanged).
 # ---------------------------------------------------------------------------
 
-def clause2_read_cost(rows: list, manifest: dict) -> dict:
+def dispatch_served_tokens(dispatch: dict) -> tuple:
+    """(served_tokens, estimated) for one retrieval dispatch record.
+
+    The metered per-dispatch ``served_tokens`` (consumer tokenizer, M13
+    amendment 3) wins when present; retained M12 evidence carries only the
+    estimator-derived ``read_split.served_tokens`` fallback. A missing
+    estimation flag is treated as estimated (fail-safe); a missing count is
+    unknown (``(None, False)``).
+    """
+    if "served_tokens" in dispatch:
+        value = dispatch["served_tokens"]
+        if value is None:
+            return None, False
+        return value, dispatch.get("served_token_counts_estimated") is not False
+    split = dispatch.get("read_split") or {}
+    if split.get("served_tokens") is not None:
+        return split["served_tokens"], split.get("token_counts_estimated") is not False
+    return None, False
+
+
+def episode_served_tokens(row: dict) -> tuple:
+    """(served_read_tokens, estimated) for one episode row, summed over its
+    retrieval dispatch records; the value is None when any dispatch's served
+    count is unknown. An episode with no dispatches served 0 (known)."""
+    served = 0
+    estimated = False
+    for dispatch in row.get("retrievals") or []:
+        value, est = dispatch_served_tokens(dispatch)
+        if value is None:
+            return None, estimated
+        served += value
+        estimated = estimated or est
+    return served, estimated
+
+
+def served_read_token_totals(rows: list) -> dict:
+    """Per-arm served_read_tokens totals; None when any episode is unknown."""
+    totals = {}
+    for arm in ARMS:
+        total = 0
+        unknown = False
+        estimated = False
+        for row in rows:
+            if row["arm"] != arm:
+                continue
+            value, est = episode_served_tokens(row)
+            if value is None:
+                unknown = True
+            else:
+                total += value
+                estimated = estimated or est
+        totals[arm] = {"served_read_tokens": None if unknown else total,
+                       "token_counts_estimated": estimated}
+    return totals
+
+
+def total_read_tokens(rows: list) -> dict:
+    """The pre-amendment-3 clause-2 quantity (total policy episode tokens).
+
+    Informational only since M13 amendment 3: reported in the clause-5 ledger
+    block and statistics.json; never a gate quantity.
+    """
     unknown = []
     totals = {arm: 0 for arm in ARMS}
     for row in rows:
@@ -293,19 +367,65 @@ def clause2_read_cost(rows: list, manifest: dict) -> dict:
     ratio = None
     if not unknown and totals["lattice"] > 0:
         ratio = totals["rag"] / totals["lattice"]
-    passed = ratio is not None and ratio >= CLAUSE2_MIN_RATIO
     return {
-        "threshold": f"sum(rag read_tokens) / sum(lattice read_tokens) >= {CLAUSE2_MIN_RATIO}; "
-                     "any unknown total or missing row makes the ratio None (FAIL)",
+        "lattice_read_tokens": None if unknown else totals["lattice"],
+        "rag_read_tokens": None if unknown else totals["rag"],
+        "rag_to_lattice_ratio": ratio,
+        "unknown_rows": unknown,
+        "note": ("informational; the pre-amendment-3 clause-2 quantity (total "
+                 "policy episode tokens) — the clause-2 quantity is "
+                 "served_read_tokens (M13 amendment 3)"),
+    }
+
+
+def clause2_read_cost(rows: list, manifest: dict, *,
+                      allow_estimated_served: bool = False) -> dict:
+    """sum(rag served_read_tokens) / sum(lattice served_read_tokens) >= 1.25.
+
+    Fail-closed: any episode with unknown served tokens, or any estimated
+    served count in the real run (``allow_estimated_served`` is the
+    declared-estimate analysis-replay seam only), makes the ratio None and
+    the clause FAIL. No zero is inferred from a missing dispatch, missing
+    field, or absent episode.
+    """
+    unknown = []
+    estimated = []
+    totals = {arm: 0 for arm in ARMS}
+    for row in rows:
+        value, est = episode_served_tokens(row)
+        if value is None:
+            unknown.append({"query_id": row["query_id"], "arm": row["arm"]})
+            continue
+        totals[row["arm"]] += value
+        if est:
+            estimated.append({"query_id": row["query_id"], "arm": row["arm"]})
+    blocked = bool(unknown) or (bool(estimated) and not allow_estimated_served)
+    ratio = None
+    if not blocked and totals["lattice"] > 0:
+        ratio = totals["rag"] / totals["lattice"]
+    passed = ratio is not None and ratio >= CLAUSE2_MIN_RATIO
+    failure_ids = list(unknown)
+    if estimated and not allow_estimated_served:
+        failure_ids += [{"query_id": entry["query_id"], "arm": entry["arm"],
+                         "error": "estimated served token count"} for entry in estimated]
+    if not failure_ids and not passed:
+        failure_ids = [{"ratio": ratio}]
+    return {
+        "threshold": (f"sum(rag served_read_tokens) / sum(lattice served_read_tokens) "
+                      f">= {CLAUSE2_MIN_RATIO} over the paired complete set; served "
+                      "payload tokens are metered per retrieval dispatch with the "
+                      "consumer tokenizer — any unknown or estimated served count or "
+                      "missing row makes the ratio None (FAIL)"),
         "observed": {
-            "lattice_read_tokens": None if unknown else totals["lattice"],
-            "rag_read_tokens": None if unknown else totals["rag"],
+            "lattice_served_read_tokens": None if unknown else totals["lattice"],
+            "rag_served_read_tokens": None if unknown else totals["rag"],
             "rag_to_lattice_ratio": ratio,
+            "token_counts_estimated": bool(estimated),
             "unknown_rows": unknown,
+            "estimated_rows": estimated,
         },
         "pass": passed,
-        "failure_ids": unknown if unknown else (
-            [] if passed else [{"ratio": ratio}]),
+        "failure_ids": failure_ids,
     }
 
 
@@ -554,18 +674,71 @@ def clause4_floors(rows: list, manifest: dict, *, lifecycle: dict,
 # Clause 5 — lifecycle economics (REPORTED; no gate).
 # ---------------------------------------------------------------------------
 
-def clause5_lifecycle(economics: dict) -> dict:
+def served_break_even(served_totals: dict, maintenance_tokens,
+                      episodes_per_arm: int) -> dict:
+    """M13 amendment 3 cross-check: served-token savings per episode vs
+    maintenance tokens per episode -> break-even episode count.
+
+    REPORTED arithmetic only; any unknown input yields None fields, never an
+    inferred zero. ``served_totals`` is ``served_read_token_totals`` output;
+    ``maintenance_tokens`` is the lattice ledger's maintenance bucket total
+    (input + output); ``episodes_per_arm`` is the paired query count.
+    """
+    lattice_served = (served_totals.get("lattice") or {}).get("served_read_tokens")
+    rag_served = (served_totals.get("rag") or {}).get("served_read_tokens")
+    estimated = any((served_totals.get(arm) or {}).get("token_counts_estimated")
+                    for arm in ARMS)
+    savings_per_episode = None
+    if lattice_served is not None and rag_served is not None and episodes_per_arm:
+        savings_per_episode = (rag_served - lattice_served) / episodes_per_arm
+    maintenance_per_episode = None
+    if maintenance_tokens is not None and episodes_per_arm:
+        maintenance_per_episode = maintenance_tokens / episodes_per_arm
+    break_even = None
+    if (maintenance_tokens is not None and savings_per_episode is not None
+            and savings_per_episode > 0):
+        break_even = maintenance_tokens / savings_per_episode
+    return {
+        "served_read_tokens": {arm: (served_totals.get(arm) or {}).get("served_read_tokens")
+                               for arm in ARMS},
+        "token_counts_estimated": bool(estimated),
+        "served_savings_tokens_per_episode": savings_per_episode,
+        "maintenance_tokens": maintenance_tokens,
+        "maintenance_tokens_per_episode": maintenance_per_episode,
+        "break_even_episodes": break_even,
+        "episodes_per_arm": episodes_per_arm,
+        "note": ("M13 amendment 3 cross-check: episodes of served-evidence "
+                 "savings needed to amortize lattice maintenance; a clause-2 "
+                 "PASS with lifecycle ratio < 1.0 at gate scale is expected "
+                 "and reportable, not a contradiction; REPORTED, no threshold"),
+    }
+
+
+def clause5_lifecycle(economics: dict, *, rows: list | None = None) -> dict:
     clause5 = (economics or {}).get("clause5") or {}
+    observed = {
+        "metered_lifecycle_tokens": clause5.get("metered_lifecycle_tokens"),
+        "rag_to_lattice_ratio": clause5.get("rag_to_lattice_ratio"),
+        "unknown_components": clause5.get("unknown_components"),
+        "unmeasured": clause5.get("unmeasured"),
+    }
+    if rows is not None:
+        # M13 amendment 3: the old total-token ratio is informational here,
+        # and the break-even cross-check is explicit in the gate report.
+        observed["policy_total_read_tokens"] = total_read_tokens(rows)
+        maintenance = None
+        final = ((economics or {}).get("snapshots") or {}).get("final-pre-close") or {}
+        bucket = final.get("maintenance") or {}
+        if bucket.get("input_tokens") is not None and bucket.get("output_tokens") is not None:
+            maintenance = bucket["input_tokens"] + bucket["output_tokens"]
+        episodes_per_arm = sum(1 for row in rows if row["arm"] == "lattice")
+        observed["served_evidence_break_even"] = served_break_even(
+            served_read_token_totals(rows), maintenance, episodes_per_arm)
     return {
         "reported": True,
         "note": "metered-token lifecycle report; no acceptance threshold; cannot "
                 "rescue or overturn clauses 1-4",
-        "observed": {
-            "metered_lifecycle_tokens": clause5.get("metered_lifecycle_tokens"),
-            "rag_to_lattice_ratio": clause5.get("rag_to_lattice_ratio"),
-            "unknown_components": clause5.get("unknown_components"),
-            "unmeasured": clause5.get("unmeasured"),
-        },
+        "observed": observed,
     }
 
 
@@ -575,13 +748,19 @@ def clause5_lifecycle(economics: dict) -> dict:
 
 def score(rows: list, queries: list, manifest: dict, *, lifecycle: dict,
           economics: dict = None, control_evidence=None,
-          control_scorecard=None) -> dict:
-    """Score one M12 matrix; malformed evidence is ERROR, never a gate pass."""
+          control_scorecard=None, allow_estimated_served: bool = False) -> dict:
+    """Score one M12 matrix; malformed evidence is ERROR, never a gate pass.
+
+    ``allow_estimated_served`` is the declared-estimate analysis-replay seam
+    for retained M12 evidence (M13 amendment 3, section 2); the real gate run
+    is fail-closed on estimated served counts (the runner meters them with
+    the consumer tokenizer)."""
     try:
         admit(rows, queries, manifest)
         clauses = {
             "clause_1": clause1_valid_rate(rows, manifest),
-            "clause_2": clause2_read_cost(rows, manifest),
+            "clause_2": clause2_read_cost(rows, manifest,
+                                          allow_estimated_served=allow_estimated_served),
             "clause_3": clause3_correction_fidelity(rows, manifest),
             "clause_4": clause4_floors(rows, manifest, lifecycle=lifecycle,
                                        control_evidence=control_evidence,
@@ -590,7 +769,7 @@ def score(rows: list, queries: list, manifest: dict, *, lifecycle: dict,
     except EvidenceError as exc:
         return {"schema": SCORECARD_SCHEMA, "overall": "ERROR", "verdict": "ERROR",
                 "error": str(exc), "clauses": {}}
-    clauses["clause_5"] = clause5_lifecycle(economics)
+    clauses["clause_5"] = clause5_lifecycle(economics, rows=rows)
     errored = [name for name in ("clause_1", "clause_2", "clause_3", "clause_4")
                if clauses[name].get("error")]
     for floor in clauses["clause_4"]["floors"].values():
@@ -619,6 +798,10 @@ def main(argv=None) -> int:
     parser.add_argument("--control-evidence", default=None,
                         help="complete 36-cell control episodes.jsonl")
     parser.add_argument("--out", default=None, help="optional scorecard output path")
+    parser.add_argument("--allow-estimated-served-tokens", action="store_true",
+                        help="analysis replay only: admit estimator-derived served "
+                             "counts (declared token_counts_estimated in the "
+                             "scorecard); the real gate is fail-closed on them")
     args = parser.parse_args(argv)
 
     try:
@@ -647,7 +830,8 @@ def main(argv=None) -> int:
         scorecard = score(rows, queries, manifest, lifecycle=lifecycle,
                           economics=economics,
                           control_evidence=args.control_evidence,
-                          control_scorecard=control_scorecard)
+                          control_scorecard=control_scorecard,
+                          allow_estimated_served=args.allow_estimated_served_tokens)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         scorecard = {"schema": SCORECARD_SCHEMA, "overall": "ERROR",
                      "verdict": "ERROR", "error": str(exc), "clauses": {}}

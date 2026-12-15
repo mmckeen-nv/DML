@@ -26,6 +26,15 @@ unknown per-call count makes the episode's ``input_tokens``/``output_tokens``
 (and therefore ``read_tokens``) ``None`` — never estimated, never zero-filled
 (``control._token_total`` semantics).
 
+M13 charter amendment 3 (2026-12-14): every retrieval dispatch record
+additionally carries SERVED-PAYLOAD token metering with the CONSUMER's own
+tokenizer — ``served_tokens`` counted over the exact served payload text
+(the served item texts in serve order), with the payload sha256 and the
+tokenizer identity, ``served_token_counts_estimated: False``. This is the
+clause-2 quantity (``served_read_tokens``); the estimator-derived
+``read_split`` block is retained unchanged as the secondary report. A
+consumer without a usable tokenizer fails the run closed before any episode.
+
 Ownership (contract section 1): this module is B-owned. It imports but never
 edits the frozen M8/M11 machinery and consumes A only through the frozen
 manifest/query fields and the metering APIs (``adapter.lifecycle_cost_ledger()``,
@@ -701,6 +710,78 @@ def _read_split(cost: dict) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# Served-payload token metering (M13 charter amendment 3, 2026-12-14).
+#
+# Every retrieval dispatch record meters the exact served payload text — the
+# served item texts in serve order, joined by SERVED_PAYLOAD_JOINER — with
+# the CONSUMER's tokenizer at dispatch time: ``served_tokens`` (count),
+# ``served_payload_sha256`` (digest of the exact metered text),
+# ``served_tokenizer`` (identity), ``served_token_counts_estimated: False``.
+# ---------------------------------------------------------------------------
+
+SERVED_PAYLOAD_JOINER = "\n\n"
+
+
+def _served_payload_text(items) -> str:
+    """The exact served-evidence payload text of one dispatch."""
+    return SERVED_PAYLOAD_JOINER.join(str(item.get("text") or "") for item in items)
+
+
+def consumer_served_token_meter(consumer) -> tuple:
+    """(count_text, tokenizer_identity) from the policy consumer's OWN tokenizer.
+
+    Fail-closed: a consumer without a usable ``_tokenizer.encode`` cannot run
+    the matrix — served-payload metering with the consumer tokenizer is a
+    pre-dispatch requirement of the clause-2 re-scope (amendment 3 section 2).
+    """
+    tokenizer = getattr(consumer, "_tokenizer", None)
+    encode = getattr(tokenizer, "encode", None)
+    if not callable(encode):
+        raise RunnerError(
+            "policy consumer exposes no tokenizer (_tokenizer.encode); "
+            "per-dispatch served-payload metering with the consumer tokenizer "
+            "is impossible (M13 amendment 3)")
+    digest = getattr(consumer, "_tokenizer_digest", None)
+    if not _is_hex64(digest or ""):
+        identity = getattr(consumer, "identity", None)
+        digest = getattr(identity, "tokenizer_digest", None)
+    identity_str = f"tokenizer-sha256:{digest}" if _is_hex64(digest or "") else None
+
+    def count_tokens(text: str) -> int:
+        if not text:
+            return 0
+        return len(encode(text, add_special_tokens=False))
+
+    return count_tokens, identity_str
+
+
+def _normalize_served_meter(meter) -> tuple | None:
+    """(callable, identity) from the injected seam; None when not injected."""
+    if meter is None:
+        return None
+    if callable(meter):
+        return meter, None
+    count, identity = meter
+    if not callable(count):
+        raise RunnerError("served token meter must be a (callable, identity) pair")
+    return count, identity
+
+
+def _meter_served_payload(items, served_meter) -> dict:
+    """The per-dispatch served-payload metering fields; empty without a meter."""
+    if served_meter is None:
+        return {}
+    count_tokens, identity = served_meter
+    payload = _served_payload_text(items)
+    return {
+        "served_tokens": count_tokens(payload),
+        "served_payload_sha256": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
+        "served_tokenizer": identity,
+        "served_token_counts_estimated": False,
+    }
+
+
 class LatticeRetrieveBackend:
     """Lattice arm facade: gist-first retrieve_context + the declared drill-down plan.
 
@@ -716,9 +797,10 @@ class LatticeRetrieveBackend:
 
     production_profile_id = PROFILE_ID
 
-    def __init__(self, adapter, query: dict) -> None:
+    def __init__(self, adapter, query: dict, *, served_meter=None) -> None:
         self._adapter = adapter
         self._query = query
+        self._served_meter = _normalize_served_meter(served_meter)
         self.dispatches: list[dict] = []
         self.identity = {
             "kind": "dml_lattice_gist_first",
@@ -734,28 +816,32 @@ class LatticeRetrieveBackend:
         scope = {"tenant_id": tenant_id, "client_id": client_id,
                  "session_id": session_id, "instance_id": instance_id}
         primary = self._adapter.retrieve_context(query, top_k=top_k, as_of=as_of, **scope)
+        primary_items = list(primary.get("items") or [])
         self.dispatches.append({
             "via": "primary", "query": query, "requested_top_k": top_k,
             "top_k": top_k,
-            "items": [item.get("id") for item in primary.get("items") or []],
+            "items": [item.get("id") for item in primary_items],
             "serving": primary.get("serving"), "read_split": _read_split(primary.get("cost")),
+            **_meter_served_payload(primary_items, self._served_meter),
         })
-        merged = list(primary.get("items") or [])
+        merged = list(primary_items)
         seen = {item.get("id") for item in merged}
         if self._query["class"] == "detail_drilldown":
             drill_prompt = " ".join(key.replace("_", " ")
                                     for key in self._query.get("target_facts") or [])
             history = self._adapter.retrieve_context(
                 drill_prompt, as_of=as_of, include_quarantined=True, **scope)
-            history_items = [item for item in history.get("items") or []
+            history_all = list(history.get("items") or [])
+            history_items = [item for item in history_all
                              if item.get("id") not in seen]
             seen.update(item.get("id") for item in history_items)
             self.dispatches.append({
                 "via": "history", "query": drill_prompt,
                 "requested_top_k": None, "top_k": history.get("top_k"),
-                "items": [item.get("id") for item in history.get("items") or []],
+                "items": [item.get("id") for item in history_all],
                 "serving": history.get("serving"),
                 "read_split": _read_split(history.get("cost")),
+                **_meter_served_payload(history_all, self._served_meter),
             })
             merged.extend(history_items)
             summary_chars = self._adapter._context_summary_chars()
@@ -780,6 +866,7 @@ class LatticeRetrieveBackend:
                     "served_tokens": sum(utils.estimate_tokens(e["text"]) for e in lineage_entries),
                     "drilldown_tokens": None, "token_counts_estimated": True,
                 },
+                **_meter_served_payload(lineage_entries, self._served_meter),
             })
             merged.extend(lineage_entries)
         report = dict(primary)
@@ -802,10 +889,11 @@ class RagRetrieveBackend:
 
     production_profile_id = PROFILE_ID
 
-    def __init__(self, store, *, embedder, records: list) -> None:
+    def __init__(self, store, *, embedder, records: list, served_meter=None) -> None:
         self._store = store
         self._embedder = embedder
         self._records = {record["meta"]["m12_record_id"]: record for record in records}
+        self._served_meter = _normalize_served_meter(served_meter)
         self.dispatches: list[dict] = []
         self.identity = {
             "kind": "persistent_rag_baseline",
@@ -841,6 +929,7 @@ class RagRetrieveBackend:
                 "served_tokens": evidence.token_count, "drilldown_tokens": None,
                 "token_counts_estimated": True,
             },
+            **_meter_served_payload(items, self._served_meter),
         })
         return {
             "items": items,
@@ -996,6 +1085,17 @@ def run_policy_episode(query: dict, arm: str, *, backend, seed_receipts,
             known = [p for p in parts if p is not None]
             split[key] = sum(known) if known else None
         split["token_counts_estimated"] = True  # estimator-derived secondary report
+        # M13 amendment 3: the consumer-tokenizer served-payload metering is
+        # the clause-2 quantity; None when any dispatch is unmetered.
+        metered = [d.get("served_tokens") for d in row["retrievals"]]
+        if all(m is not None for m in metered):
+            split["served_tokens_metered"] = sum(metered)
+            split["served_token_counts_estimated"] = any(
+                d.get("served_token_counts_estimated") is not False
+                for d in row["retrievals"])
+        else:
+            split["served_tokens_metered"] = None
+            split["served_token_counts_estimated"] = True
         row["read_split"] = split
         vias = [d["via"] for d in row["retrievals"]]
         row["drilldown_via"] = "+".join(vias[1:]) if len(vias) > 1 else None
@@ -1049,7 +1149,8 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
                       lifecycle_reader=None, zero_lifecycle=None,
                       lifecycle_delta=None, lattice_adapter_factory=None,
                       rag_store_factory=None, episode_sink=None,
-                      limits: EpisodeLimits | None = None) -> dict:
+                      limits: EpisodeLimits | None = None,
+                      served_token_meter=None) -> dict:
     """Execute both arms over identical event bytes; the full paired matrix.
 
     Construction/execution order per contract section 5.1: lattice adapter +
@@ -1058,6 +1159,10 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
     stores are read-only during queries. ``episode_sink`` (if given) is called
     with each finished row so the caller can append/flush per episode; a
     process stop therefore leaves partial evidence, never a rewritten run.
+
+    ``served_token_meter`` (M13 amendment 3) is the (count_text, identity)
+    served-payload metering seam; the default derives it from the policy
+    consumer's own tokenizer and fails closed when the consumer has none.
     """
     lifecycle_reader = lifecycle_reader or _default_lifecycle_reader
     zero_lifecycle = zero_lifecycle or _default_zero_lifecycle
@@ -1066,6 +1171,9 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
     rag_store_factory = rag_store_factory or m11.build_rag_baseline
     embedder = embedder or m11.LonghaulLexicalEmbedder()
     limits = limits or EpisodeLimits(max_steps=MAX_STEPS, output_tokens=OUTPUT_TOKENS)
+    served_meter = _normalize_served_meter(served_token_meter)
+    if served_meter is None:
+        served_meter = consumer_served_token_meter(consumer)
 
     # Fail-closed consistency: the supplied battery/events must match the
     # manifest and the sealed event bytes exactly (structural validation; the
@@ -1122,13 +1230,15 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
             for query in queries:
                 for arm in ARMS:
                     if arm == ARM_LATTICE:
-                        backend = LatticeRetrieveBackend(lattice, query)
+                        backend = LatticeRetrieveBackend(lattice, query,
+                                                         served_meter=served_meter)
                         observations = lattice_inventory
                         identity_for_row = summarizer_identity
                         ingestion = dict(lattice_ingest)
                     else:
                         backend = RagRetrieveBackend(rag, embedder=embedder,
-                                                     records=rag_inventory)
+                                                     records=rag_inventory,
+                                                     served_meter=served_meter)
                         observations = rag_inventory
                         identity_for_row = None
                         ingestion = dict(rag_ingest)
@@ -1193,7 +1303,14 @@ def _bucket_known(total) -> bool:
 
 def compute_economics(lifecycle: dict, deltas: dict, violation: bool,
                       rag_lifecycle: dict, rows: list) -> dict:
-    """Clause-5 lifecycle ledger: metered tokens, unknown stays None."""
+    """Clause-5 lifecycle ledger: metered tokens, unknown stays None.
+
+    M13 amendment 3: the ledger block also carries the informational
+    pre-amendment total-token ratio and the explicit served-evidence
+    break-even cross-check (scorer-owned helpers, invoked never reimplemented).
+    """
+    from scripts.m12_longhaul import score_gate as gate
+
     def policy_read(arm):
         inputs = [r["input_tokens"] for r in rows if r["arm"] == arm]
         outputs = [r["output_tokens"] for r in rows if r["arm"] == arm]
@@ -1236,6 +1353,9 @@ def compute_economics(lifecycle: dict, deltas: dict, violation: bool,
     ratio = None
     if lifecycle_total is not None and rag_total is not None and lifecycle_total > 0:
         ratio = rag_total / lifecycle_total
+    maintenance_total = None
+    if maintenance["input_tokens"] is not None and maintenance["output_tokens"] is not None:
+        maintenance_total = maintenance["input_tokens"] + maintenance["output_tokens"]
     return {
         "schema": ECONOMICS_SCHEMA,
         "snapshots": {name: lifecycle[name] for name in lifecycle},
@@ -1247,6 +1367,10 @@ def compute_economics(lifecycle: dict, deltas: dict, violation: bool,
             "metered_lifecycle_tokens": {ARM_LATTICE: lifecycle_total, ARM_RAG: rag_total},
             "rag_to_lattice_ratio": ratio,
             "unknown_components": {ARM_LATTICE: unknown, ARM_RAG: rag_unknown},
+            "policy_total_read_tokens": gate.total_read_tokens(rows),
+            "served_evidence_break_even": gate.served_break_even(
+                gate.served_read_token_totals(rows), maintenance_total,
+                lattice_read["episodes"]),
             "unmeasured": {
                 "embedding_compute": None, "storage_bytes": None,
                 "gpu_cpu_seconds": None, "network_cost": None,
@@ -1266,7 +1390,6 @@ def compute_statistics(rows: list, manifest: dict) -> dict:
     from scripts.m12_longhaul import score_gate as gate
 
     clause1 = gate.clause1_valid_rate(rows, manifest)
-    clause2 = gate.clause2_read_cost(rows, manifest)
     result = clause1["paired_trinomial"]
     return {
         "schema": STATISTICS_SCHEMA,
@@ -1277,7 +1400,10 @@ def compute_statistics(rows: list, manifest: dict) -> dict:
         "per_class": clause1["per_class"],
         "valid_counts": clause1["valid_counts"],
         "paired_trinomial": result,
-        "read_tokens": clause2["observed"],
+        # Pre-amendment-3 total policy read tokens (informational); the
+        # clause-2 quantity is served_read_tokens (scorecard clause_2).
+        "read_tokens": gate.total_read_tokens(rows),
+        "served_read_tokens": gate.served_read_token_totals(rows),
     }
 
 
@@ -1329,6 +1455,7 @@ def compute_summary(rows: list, manifest: dict, *, parity: dict, aging: list,
         for arm in ARMS:
             arm_rows = [r for r in rows if r["arm"] == arm and r["class"] == cls]
             total = len(arm_rows)
+            served_parts = [gate.episode_served_tokens(r) for r in arm_rows]
             entry[arm] = {
                 "episodes": total,
                 "valid_cited_final": sum(r["verdict"] == gate.VALID for r in arm_rows),
@@ -1340,6 +1467,13 @@ def compute_summary(rows: list, manifest: dict, *, parity: dict, aging: list,
                     if arm_rows and all(r["read_tokens"] is not None for r in arm_rows)
                     else None
                 ),
+                # M13 amendment 3: the clause-2 quantity, per class per arm.
+                "served_read_tokens_total": (
+                    sum(value for value, _est in served_parts)
+                    if arm_rows and all(value is not None for value, _est in served_parts)
+                    else (0 if not arm_rows else None)
+                ),
+                "served_token_counts_estimated": any(est for _value, est in served_parts),
             }
         per_class[cls] = entry
     return {

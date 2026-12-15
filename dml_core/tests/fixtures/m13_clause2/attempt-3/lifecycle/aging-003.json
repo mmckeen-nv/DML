@@ -1,0 +1,21 @@
+{
+ "maintenance": {
+  "failed_calls": 0,
+  "input_tokens": 36864,
+  "known_input_tokens": 36864,
+  "known_output_tokens": 39085,
+  "output_tokens": 39085,
+  "summarizer_calls": 529,
+  "unknown_usage_calls": 0
+ },
+ "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+ "write": {
+  "failed_calls": 0,
+  "input_tokens": 0,
+  "known_input_tokens": 0,
+  "known_output_tokens": 0,
+  "output_tokens": 0,
+  "summarizer_calls": 0,
+  "unknown_usage_calls": 0
+ }
+}

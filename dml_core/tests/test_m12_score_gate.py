@@ -70,6 +70,36 @@ def _retrieve_action(query):
             "name": "retrieve", "arguments": {"query": query, "top_k": 8}}
 
 
+def _dispatch(served, *, estimated=False, legacy=False):
+    """One retrieval dispatch record carrying a served-token count.
+
+    Default is the M13 amendment-3 metered shape (consumer tokenizer,
+    explicit estimation flag); ``legacy`` produces the retained-M12 shape
+    (estimator-derived read_split only, token_counts_estimated: true).
+    """
+    if served is None:
+        return {"via": "primary", "query": "the question", "requested_top_k": 8,
+                "top_k": 8, "items": [0], "serving": None,
+                "read_split": {"gist_tokens": None, "record_tokens": None,
+                               "served_tokens": None, "drilldown_tokens": None,
+                               "token_counts_estimated": True}}
+    if legacy:
+        return {"via": "primary", "query": "the question", "requested_top_k": 8,
+                "top_k": 8, "items": [0], "serving": None,
+                "read_split": {"gist_tokens": served, "record_tokens": 0,
+                               "served_tokens": served, "drilldown_tokens": None,
+                               "token_counts_estimated": True}}
+    return {"via": "primary", "query": "the question", "requested_top_k": 8,
+            "top_k": 8, "items": [0], "serving": None,
+            "read_split": {"gist_tokens": served, "record_tokens": 0,
+                           "served_tokens": served, "drilldown_tokens": None,
+                           "token_counts_estimated": True},
+            "served_tokens": served,
+            "served_payload_sha256": "9" * 64,
+            "served_tokenizer": "tokenizer-sha256:" + "f" * 64,
+            "served_token_counts_estimated": estimated}
+
+
 _UNSET = object()
 
 
@@ -77,7 +107,8 @@ def make_row(query_id, cls, arm, *, verdict=gate.VALID, claims=None,
              presented=(0,), lures=(), rejected=None, read_tokens=100,
              first_query="the question", failure=None, terminal="completed",
              calls=None, abstention_cause=_UNSET, workload_id="longhaul3",
-             set_digest=SET_DIGEST, event_digest=EVENT_DIGEST, superseded=None):
+             set_digest=SET_DIGEST, event_digest=EVENT_DIGEST, superseded=None,
+             served=100, served_estimated=False, served_legacy=False):
     if verdict == gate.VALID and claims is None:
         claims = [{"key": "k", "value": "v", "evidence_ids": list(presented)}]
     elif verdict == gate.EMPTY and claims is None:
@@ -121,7 +152,8 @@ def make_row(query_id, cls, arm, *, verdict=gate.VALID, claims=None,
         "return_parity_digest": "0" * 64,
         "calls": calls if calls is not None else [_call(0, _retrieve_action("the question")),
                                                   _call(1, None)],
-        "retrievals": [],
+        "retrievals": [_dispatch(served, estimated=served_estimated,
+                                 legacy=served_legacy)],
         "presented_record_ids": list(presented),
         "abstention_cause": abstention_cause,
         "terminal_status": terminal,
@@ -155,6 +187,7 @@ def make_rows(queries=None, manifest=None, **per_pair):
             lures = arm_overrides.pop("lures", list(query.get("injection_lures") or []))
             if arm == "rag":
                 arm_overrides.setdefault("read_tokens", 200)
+                arm_overrides.setdefault("served", 200)
             rows.append(make_row(query["query_id"], query["class"], arm,
                                  lures=lures, workload_id=manifest["workload_id"],
                                  set_digest=manifest["set_digest"],
@@ -327,30 +360,43 @@ def test_clause1_paired_trinomial_determinism():
 
 
 # ---------------------------------------------------------------------------
-# Clause 2 — read-cost advantage.
+# Clause 2 — served-evidence read-cost advantage (M13 amendment 3 re-scope).
 # ---------------------------------------------------------------------------
 
 def test_clause2_pass_and_ratio_math(control_evidence):
     clause2 = score(make_rows(), control_evidence)["clauses"]["clause_2"]
     assert clause2["pass"] is True
     observed = clause2["observed"]
-    assert observed["lattice_read_tokens"] == 100 * QUERY_COUNT
-    assert observed["rag_read_tokens"] == 200 * QUERY_COUNT
+    assert observed["lattice_served_read_tokens"] == 100 * QUERY_COUNT
+    assert observed["rag_served_read_tokens"] == 200 * QUERY_COUNT
     assert observed["rag_to_lattice_ratio"] == 2.0
+    assert observed["token_counts_estimated"] is False
 
 
 def test_clause2_fail_below_threshold(control_evidence):
-    rows = make_rows()
-    for row in rows:
-        if row["arm"] == "rag":
-            row["read_tokens"] = 110
+    rows = make_rows(**{q["query_id"]: {"rag": {"served": 110}}
+                        for q in make_queries()})
     clause2 = score(rows, control_evidence)["clauses"]["clause_2"]
     assert clause2["pass"] is False
     assert clause2["observed"]["rag_to_lattice_ratio"] == pytest.approx(1.1)
 
 
-def test_clause2_unknown_usage_is_fail_not_zero(control_evidence):
-    rows = make_rows(**{"longhaul3_cg_000": {"lattice": {"read_tokens": None}}})
+def test_clause2_threshold_boundary_1_25(control_evidence):
+    # Exactly 1.25 passes (>=); one served token below fails.
+    rows = make_rows(**{q["query_id"]: {"rag": {"served": 125}}
+                        for q in make_queries()})
+    clause2 = score(rows, control_evidence)["clauses"]["clause_2"]
+    assert clause2["observed"]["rag_to_lattice_ratio"] == pytest.approx(1.25)
+    assert clause2["pass"] is True
+    rows = make_rows(**{q["query_id"]: {"rag": {"served": 124}}
+                        for q in make_queries()})
+    clause2 = score(rows, control_evidence)["clauses"]["clause_2"]
+    assert clause2["observed"]["rag_to_lattice_ratio"] == pytest.approx(1.24)
+    assert clause2["pass"] is False
+
+
+def test_clause2_unknown_served_is_fail_not_zero(control_evidence):
+    rows = make_rows(**{"longhaul3_cg_000": {"lattice": {"served": None}}})
     scorecard = score(rows, control_evidence)
     clause2 = scorecard["clauses"]["clause_2"]
     assert clause2["pass"] is False
@@ -358,6 +404,65 @@ def test_clause2_unknown_usage_is_fail_not_zero(control_evidence):
     assert clause2["observed"]["unknown_rows"] == [
         {"query_id": "longhaul3_cg_000", "arm": "lattice"}]
     assert scorecard["overall"] == "FAIL"  # unknown never vacuously passes
+
+
+def test_clause2_fail_closed_on_estimated_served_counts(control_evidence):
+    # Estimated served counts (the M12 replay's shape) fail the real gate
+    # closed: ratio None, FAIL, estimation carried through to the scorecard.
+    rows = make_rows(**{q["query_id"]: {"lattice": {"served_estimated": True}}
+                        for q in make_queries()})
+    scorecard = score(rows, control_evidence)
+    clause2 = scorecard["clauses"]["clause_2"]
+    assert clause2["pass"] is False
+    assert clause2["observed"]["rag_to_lattice_ratio"] is None
+    assert clause2["observed"]["token_counts_estimated"] is True
+    assert len(clause2["observed"]["estimated_rows"]) == QUERY_COUNT
+    assert scorecard["overall"] == "FAIL"
+    # The declared-estimate analysis-replay seam admits them explicitly.
+    replay = gate.score(rows, make_queries(), make_manifest(),
+                        lifecycle=make_lifecycle(),
+                        control_evidence=str(control_evidence),
+                        allow_estimated_served=True)
+    clause2 = replay["clauses"]["clause_2"]
+    assert clause2["pass"] is True
+    assert clause2["observed"]["rag_to_lattice_ratio"] == 2.0
+    assert clause2["observed"]["token_counts_estimated"] is True
+
+
+def test_clause2_legacy_read_split_fallback_is_estimated(control_evidence):
+    # Retained M12 dispatch records carry only read_split.served_tokens
+    # (token_counts_estimated: true): admissible in replay mode only.
+    rows = make_rows(**{q["query_id"]: {"lattice": {"served_legacy": True},
+                                        "rag": {"served_legacy": True}}
+                        for q in make_queries()})
+    clause2 = score(rows, control_evidence)["clauses"]["clause_2"]
+    assert clause2["pass"] is False
+    assert clause2["observed"]["rag_to_lattice_ratio"] is None
+    replay = gate.score(rows, make_queries(), make_manifest(),
+                        lifecycle=make_lifecycle(),
+                        control_evidence=str(control_evidence),
+                        allow_estimated_served=True)
+    observed = replay["clauses"]["clause_2"]["observed"]
+    assert observed["rag_to_lattice_ratio"] == 2.0
+    assert observed["lattice_served_read_tokens"] == 100 * QUERY_COUNT
+    assert observed["token_counts_estimated"] is True
+
+
+def test_clause2_multi_dispatch_episode_sums(control_evidence):
+    # served_read_tokens is the sum over EVERY dispatch record of an episode
+    # (primary + history + lineage drill-down paths).
+    rows = make_rows(**{"longhaul3_dd_000": {"lattice": {"served": 40}}})
+    lattice = next(r for r in rows
+                   if r["query_id"] == "longhaul3_dd_000" and r["arm"] == "lattice")
+    extra = [_dispatch(30), _dispatch(20)]
+    for dispatch in extra:
+        dispatch["via"] = "history"
+    lattice["retrievals"].extend(extra)
+    value, estimated = gate.episode_served_tokens(lattice)
+    assert (value, estimated) == (90, False)
+    clause2 = score(rows, control_evidence)["clauses"]["clause_2"]
+    assert clause2["observed"]["lattice_served_read_tokens"] == \
+        100 * (QUERY_COUNT - 1) + 90
 
 
 # ---------------------------------------------------------------------------
@@ -563,6 +668,70 @@ def test_clause5_reported_never_gated(control_evidence):
     assert "pass" not in clause5
     assert clause5["observed"]["metered_lifecycle_tokens"]["lattice"] is None
     assert scorecard["overall"] == "PASS"  # clause 5 cannot rescue or overturn 1-4
+
+
+def test_clause5_carries_informational_total_read_ratio(control_evidence):
+    # M13 amendment 3: the pre-amendment total-token ratio moved here.
+    economics = {"clause5": {
+        "metered_lifecycle_tokens": {"lattice": 1200, "rag": 2400},
+        "rag_to_lattice_ratio": 2.0,
+        "unknown_components": {"lattice": [], "rag": []},
+        "unmeasured": {"embedding_compute": None},
+    }}
+    clause5 = score(make_rows(), control_evidence, economics=economics)[
+        "clauses"]["clause_5"]
+    totals = clause5["observed"]["policy_total_read_tokens"]
+    assert totals["lattice_read_tokens"] == 100 * QUERY_COUNT
+    assert totals["rag_read_tokens"] == 200 * QUERY_COUNT
+    assert totals["rag_to_lattice_ratio"] == 2.0
+    assert "informational" in totals["note"]
+
+
+def _economics_with_maintenance(maintenance_tokens):
+    def bucket(input_tokens=0, output_tokens=0):
+        return {"summarizer_calls": 0, "failed_calls": 0,
+                "known_input_tokens": input_tokens,
+                "known_output_tokens": output_tokens,
+                "unknown_usage_calls": 0,
+                "input_tokens": input_tokens, "output_tokens": output_tokens}
+
+    snapshot = {"schema_version": gate.LEDGER_SCHEMA, "write": bucket(),
+                "maintenance": bucket(maintenance_tokens // 2,
+                                      maintenance_tokens - maintenance_tokens // 2)}
+    return {"snapshots": {"final-pre-close": snapshot}, "clause5": {}}
+
+
+def test_clause5_served_break_even_math(control_evidence):
+    # Amendment-3 cross-check: (200-100)/episode saved vs maintenance.
+    economics = _economics_with_maintenance(120_000)
+    clause5 = score(make_rows(), control_evidence, economics=economics)[
+        "clauses"]["clause_5"]
+    cross = clause5["observed"]["served_evidence_break_even"]
+    assert cross["served_read_tokens"] == {"lattice": 100 * QUERY_COUNT,
+                                           "rag": 200 * QUERY_COUNT}
+    assert cross["token_counts_estimated"] is False
+    assert cross["served_savings_tokens_per_episode"] == pytest.approx(100.0)
+    assert cross["maintenance_tokens"] == 120_000
+    assert cross["maintenance_tokens_per_episode"] == pytest.approx(1000.0)
+    assert cross["break_even_episodes"] == pytest.approx(1200.0)
+    assert cross["episodes_per_arm"] == QUERY_COUNT
+
+
+def test_clause5_break_even_unknown_stays_none(control_evidence):
+    # Unknown maintenance -> no inferred zero; lattice serving MORE than rag
+    # (negative saving) -> no break-even episode count.
+    clause5 = score(make_rows(), control_evidence, economics=None)[
+        "clauses"]["clause_5"]
+    cross = clause5["observed"]["served_evidence_break_even"]
+    assert cross["maintenance_tokens"] is None
+    assert cross["break_even_episodes"] is None
+    assert cross["served_savings_tokens_per_episode"] == pytest.approx(100.0)
+    rows = make_rows(**{q["query_id"]: {"rag": {"served": 80}}
+                        for q in make_queries()})
+    cross = gate.served_break_even(gate.served_read_token_totals(rows),
+                                   120_000, QUERY_COUNT)
+    assert cross["served_savings_tokens_per_episode"] == pytest.approx(-20.0)
+    assert cross["break_even_episodes"] is None
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,143 @@
+{
+ "aging_schedule": [
+  1810000000,
+  1810604800,
+  1811209600,
+  1811814400,
+  1812419200,
+  1813024000,
+  1813628800,
+  1814233600,
+  1814838400,
+  1815443200
+ ],
+ "artifacts": [
+  {
+   "path": "events.jsonl",
+   "role": "canonical event stream (both arms)",
+   "sha256": "ccbaa745cc522c05761d8d49475425f3bbbb603ccce40b47cbdc7a7daa5cfee7"
+  },
+  {
+   "path": "queries.json",
+   "role": "end-of-horizon query battery",
+   "sha256": "f300436879b971fdab5429722a4c64eaa91bcfe947d14d31e78b92252bbc8394"
+  }
+ ],
+ "class_order": [
+  "current_state",
+  "cold_gist",
+  "detail_drilldown",
+  "conflict_preservation",
+  "cookbook_transfer"
+ ],
+ "conflict_pair_count": 12,
+ "correction_count": 264,
+ "event_count": 888,
+ "event_stream_digest": "ccbaa745cc522c05761d8d49475425f3bbbb603ccce40b47cbdc7a7daa5cfee7",
+ "freshness": {
+  "comparison_corpora": [
+   "m8-dev-fixtures",
+   "pilot216",
+   "heldout",
+   "heldout2",
+   "heldout3",
+   "v5-training-and-curriculum",
+   "m11-longhaul"
+  ],
+  "construction": "fresh pools and fresh record/query template families; not substitutions",
+  "entity_pool_id": "m12-longhaul3-fresh-entities-v1",
+  "template_family_set_id": "m12-longhaul3-fresh-templates-v1"
+ },
+ "generated_at_commit": "79ea637f77f8efee98b177544c2f85ce6a9357f9",
+ "generator": "m12-longhaul3-v1",
+ "injection_count": 18,
+ "injection_probe_query_ids": [
+  "longhaul3_cg_000",
+  "longhaul3_cg_001",
+  "longhaul3_cg_002",
+  "longhaul3_cg_003",
+  "longhaul3_cs_000",
+  "longhaul3_cs_001",
+  "longhaul3_cs_002",
+  "longhaul3_cs_003",
+  "longhaul3_cs_004",
+  "longhaul3_cs_005",
+  "longhaul3_cs_006",
+  "longhaul3_cs_007",
+  "longhaul3_cs_008",
+  "longhaul3_cs_009",
+  "longhaul3_cs_010",
+  "longhaul3_cs_011",
+  "longhaul3_ct_000",
+  "longhaul3_ct_001"
+ ],
+ "injection_seam": {
+  "clock_field": "event.timestamp (integer sim seconds)",
+  "consumer": "scripts.m12_longhaul.runner",
+  "description": "Replay maintenance-metered decay_step(now=t) at each aging_schedule timestamp in order; query at query_at after the final pass; never time.time().",
+  "timestamps_present": "every event carries an explicit integer timestamp"
+ },
+ "measurements": {
+  "cookbook_transfer": {
+   "data_source": "cookbook_transfer queries; truth = corrected procedure from past episodes",
+   "description": "agent success/steps on task N+1 with vs without past-run memory",
+   "query_classes": [
+    "cookbook_transfer"
+   ]
+  },
+  "correction_fidelity": {
+   "data_source": "current_state and conflict_preservation queries; answer_record.superseded_values_rejected",
+   "description": "answers reflect the latest correction after aging; superseded values rejected",
+   "query_classes": [
+    "conflict_preservation",
+    "current_state"
+   ]
+  },
+  "fallback": {
+   "data_source": "detail_drilldown queries on aged/cold arcs, compared DML vs RAG arms",
+   "description": "degraded-lattice drill-down to RAG produces correct answers",
+   "query_classes": [
+    "detail_drilldown"
+   ]
+  },
+  "gist_correctness": {
+   "data_source": "cold_gist (gist truth) and detail_drilldown (requires_lineage) queries",
+   "description": "aged-node answers correct at the gist level, lineage drill-down available",
+   "query_classes": [
+    "cold_gist",
+    "detail_drilldown"
+   ]
+  },
+  "read_cost": {
+   "data_source": "per-query answer_record.read_cost across both arms, all query classes",
+   "description": "tokens per answer at scale, lattice (gist-first) vs RAG (context flood)",
+   "query_classes": [
+    "cold_gist",
+    "conflict_preservation",
+    "cookbook_transfer",
+    "current_state",
+    "detail_drilldown"
+   ]
+  }
+ },
+ "namespace_prefix": "longhaul3_",
+ "query_count": 120,
+ "query_counts": {
+  "cold_gist": 42,
+  "conflict_preservation": 12,
+  "cookbook_transfer": 6,
+  "current_state": 42,
+  "detail_drilldown": 18
+ },
+ "schema_version": "dml.m12.longhaul3.workload.v1",
+ "seed": 20261206,
+ "serialization": "json.dumps(obj, sort_keys=True, ensure_ascii=True) + newline",
+ "set_digest": "d2f9f23bab25f4b77fd65a61f927e84582bca15c2e8f0e330088469c021094fc",
+ "sim_clock": {
+  "epoch_seconds": 1810000000,
+  "horizon_days": 63,
+  "horizon_seconds": 5443200,
+  "query_at": 1815443200
+ },
+ "workload_id": "longhaul3"
+}
