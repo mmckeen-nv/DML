@@ -368,6 +368,125 @@ def test_lazy_vs_eager_policy_contrast(trimmed_workload, tmp_path):
     assert lazy["parity"] == eager["parity"]
 
 
+# ---------------------------------------------------------------------------
+# Served-evidence identity and the declared call-count/token factor.
+# ---------------------------------------------------------------------------
+
+def _dispatch_shas(matrix):
+    """(query_id, arm, [served_payload_sha256 per dispatch]) per row."""
+    return [(row["query_id"], row["arm"],
+             tuple(dispatch.get("served_payload_sha256")
+                   for dispatch in row["retrievals"]))
+            for row in matrix["rows"]]
+
+
+def _maintenance(matrix):
+    return matrix["lifecycle"]["final-pre-close"]["maintenance"]
+
+
+def test_lazy_vs_eager_served_evidence_identical(mini_workload, tmp_path):
+    """Regression gate (charter Track A): compaction timing must not change
+    WHAT is served. On the sealed-shape mini matrix, lazy and eager serve
+    byte-identical evidence: per-dispatch served-payload sha256, verdicts,
+    answers, served_gist flags, served item ids, and supersession rejection
+    are equal per query. The only tolerated drift is the decayed-fidelity
+    floats in the serving-level report (lazy's idle window decays the
+    lattice to query_at; the served ids/levels/texts are unchanged)."""
+    eager = run_mini_policy(mini_workload, tmp_path, policy="eager", name="eager")
+    lazy = run_mini_policy(mini_workload, tmp_path, policy="lazy", name="lazy")
+
+    # Per-dispatch served payload digests: identical across the whole matrix.
+    eager_shas = _dispatch_shas(eager)
+    lazy_shas = _dispatch_shas(lazy)
+    assert lazy_shas == eager_shas
+    dispatch_count = sum(len(row["retrievals"]) for row in lazy["rows"])
+    assert dispatch_count == 60  # the measured mini-matrix dispatch total
+
+    for eager_row, lazy_row in zip(eager["rows"], lazy["rows"]):
+        # Same query/arm pairing, same outcome.
+        assert (lazy_row["query_id"], lazy_row["arm"]) == \
+               (eager_row["query_id"], eager_row["arm"])
+        assert (lazy_row["verdict"], lazy_row["answer"]) == \
+               (eager_row["verdict"], eager_row["answer"])
+        # Supersession/conflict behavior byte-identical (latest-wins,
+        # receipted; never consults summaries).
+        assert lazy_row["superseded_values_rejected"] == \
+               eager_row["superseded_values_rejected"]
+        assert lazy_row["superseded_values"] == eager_row["superseded_values"]
+        assert (lazy_row["serving"] or {}).get("served_gist") == \
+               (eager_row["serving"] or {}).get("served_gist")
+        # The same items are served (ids in serve order); only the decayed
+        # fidelity metadata floats drift between the policies.
+        for eager_dispatch, lazy_dispatch in zip(eager_row["retrievals"],
+                                                 lazy_row["retrievals"]):
+            assert lazy_dispatch["items"] == eager_dispatch["items"]
+            assert lazy_dispatch["served_payload_sha256"] == \
+                   eager_dispatch["served_payload_sha256"]
+
+    # Cold arcs serve gists under both policies (the M11 gist-correctness
+    # instrument shape holds under lazy).
+    for matrix in (eager, lazy):
+        lattice_rows = [row for row in matrix["rows"] if row["arm"] == "lattice"]
+        assert {row["verdict"] for row in lattice_rows} == {"valid_cited_final"}
+        cold_gist = [row for row in lattice_rows if row["class"] == "cold_gist"]
+        assert cold_gist and all(row["serving"]["served_gist"] for row in cold_gist)
+
+
+def test_declared_call_count_and_token_factor(mini_workload, tmp_path):
+    """The declared, measured lazy-vs-eager economics on the mini matrix.
+
+    Sealed shape: parity — 71 maintenance calls / 497 maintenance tokens
+    under BOTH policies. The matrix's production decay geometry (tau_s=0.1,
+    K=4) crosses every node one rung below the abstraction ceiling, so the
+    gist lands at level K and eager's per-pass ladder re-compaction never
+    fires within the horizon; the receipted ingest path makes zero
+    write-path calls under either policy. Lazy's declared reductions bind
+    where the geometry expresses them — the store-level proofs above pin
+    the write path at 0 vs 1 call per event and the multi-rung ladder at
+    1 vs 3 calls per node (three passes, tau_s=0.5), a declared 3x per-node
+    factor. Trimmed shape: lazy pays the coverage-closing cost eager skips
+    (31+40=71 vs 31), compacting the crossings the trimmed schedule never
+    witnessed so every cold arc holds a gist at query time.
+    """
+    eager = run_mini_policy(mini_workload, tmp_path, policy="eager", name="eager")
+    lazy = run_mini_policy(mini_workload, tmp_path, policy="lazy", name="lazy")
+    eager_m = _maintenance(eager)
+    lazy_m = _maintenance(lazy)
+    assert (eager_m["summarizer_calls"], lazy_m["summarizer_calls"]) == (71, 71)
+    eager_tokens = eager_m["input_tokens"] + eager_m["output_tokens"]
+    lazy_tokens = lazy_m["input_tokens"] + lazy_m["output_tokens"]
+    assert (eager_tokens, lazy_tokens) == (497, 497)
+    # The geometry witness: after the final pass every one of the 71 cold
+    # nodes is a gist at the ceiling level — no ladder rungs left to climb.
+    assert eager["aging"][-1]["gists"] == 71
+    assert eager["aging"][-1]["max_level"] == 4 == lazy["aging"][-1]["max_level"]
+    # Zero write-path summarizer calls under both policies on the receipted
+    # ingest path.
+    for matrix in (eager, lazy):
+        for snapshot in matrix["lifecycle"].values():
+            assert snapshot["write"]["summarizer_calls"] == 0
+
+    # Trimmed schedule: lazy's idle-batch window closes the coverage gap.
+    # (Built in its own directory: the two workload fixtures share
+    # tmp_path/"workload", so both cannot be requested by one test.)
+    trimmed_dir = tmp_path / "workload-trimmed"
+    write_mini_workload(trimmed_dir)
+    manifest_path = trimmed_dir / "manifest.json"
+    trimmed_manifest = json.loads(manifest_path.read_text())
+    trimmed_manifest["aging_schedule"] = [AGING[0]]
+    manifest_path.write_text(json.dumps(trimmed_manifest, sort_keys=True,
+                                        indent=1) + "\n", encoding="utf-8")
+    trimmed_eager = run_mini_policy(trimmed_dir, tmp_path,
+                                    policy="eager", name="trimmed-eager")
+    trimmed_lazy = run_mini_policy(trimmed_dir, tmp_path,
+                                   policy="lazy", name="trimmed-lazy")
+    assert (_maintenance(trimmed_eager)["summarizer_calls"],
+            _maintenance(trimmed_lazy)["summarizer_calls"]) == (31, 71)
+    triggers = trimmed_lazy["compaction"]["trigger_attribution"]["triggers"]
+    assert (triggers["aging_threshold"]["calls"],
+            triggers["idle_batch"]["calls"]) == (31, 40)
+
+
 def test_matrix_rejects_undeclared_policy(mini_workload, tmp_path):
     events, queries, manifest, event_bytes = runner.load_workload(mini_workload)
     with pytest.raises(runner.RunnerError, match="compaction policy"):
