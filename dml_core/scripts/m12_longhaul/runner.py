@@ -35,6 +35,18 @@ clause-2 quantity (``served_read_tokens``); the estimator-derived
 ``read_split`` block is retained unchanged as the secondary report. A
 consumer without a usable tokenizer fails the run closed before any episode.
 
+M14 charter Track A (2026-12-14): the lattice arm declares a compaction
+policy — ``eager`` (default; the historical behavior, byte-unchanged) or
+``lazy``. Lazy ingestion stores verbatim fact-dense level-0 records with
+zero write-path summarizer calls; the aging loop compacts a node exactly
+once, when decay crosses the coldness threshold; and the explicit
+``idle_batch_window`` entry point runs BETWEEN the aging replay and the
+query phase — the maintenance routine while the lattice is idle — compacting
+the remaining cold set in one batch so every cold arc holds a gist before
+its queries run (the ordering invariant, recorded in the attempt evidence).
+Every compaction call stays ledger-receipted and is attributed to its
+trigger (``ingest``|``aging_threshold``|``idle_batch``).
+
 Ownership (contract section 1): this module is B-owned. It imports but never
 edits the frozen M8/M11 machinery and consumes A only through the frozen
 manifest/query fields and the metering APIs (``adapter.lifecycle_cost_ledger()``,
@@ -151,6 +163,16 @@ RAG_TOKEN_BUDGET = 2048
 
 LATTICE_KEY_PREFIX = "m12:longhaul3:lattice"
 ABSTENTION_CAUSES = battery.ABSTENTION_CAUSES
+
+# M14 Track A (charter 2026-12-14): the lattice arm's declared compaction
+# policy. The store owns the mechanics and the trigger log
+# (daystrom_dml.memory_store.COMPACTION_*); the runner declares the policy,
+# drives the idle-batch window, and records the evidence. ``eager`` is the
+# default and the historical behavior — byte-unchanged: no idle-batch
+# snapshot, no policy gate on the store's per-pass abstraction.
+POLICY_EAGER = "eager"
+POLICY_LAZY = "lazy"
+COMPACTION_POLICIES = (POLICY_EAGER, POLICY_LAZY)
 
 # Contract section 7.1: the exact episode-row field set (44 keys).
 RECORD_KEYS = (
@@ -1143,6 +1165,54 @@ def _ingestion_receipts(adapter) -> list:
     return receipts
 
 
+# ---------------------------------------------------------------------------
+# M14 Track A: the lazy compaction policy's maintenance-while-idle hook.
+# ---------------------------------------------------------------------------
+
+def idle_batch_window(adapter, *, now: int) -> dict:
+    """The lazy policy's idle-batch maintenance entry point (M14 Track A).
+
+    Invoked by the matrix BETWEEN the aging replay and the query phase: one
+    batched decay+compaction pass at ``now`` over the currently-cold
+    uncompacted set — the "compaction as a maintenance routine when the
+    lattice is idle". Every summarizer call it issues is maintenance-metered
+    (the adapter's maintenance flag is held open, exactly the
+    ``replay_aging_schedule`` pattern) and attributed to the ``idle_batch``
+    trigger by the store's compaction log. Ordering invariant: after this
+    window every active cold node below the abstraction ceiling is a
+    compacted gist, so cold arcs have gists when the first query runs.
+    """
+    adapter._maintenance_active = True
+    try:
+        compacted = adapter.store.compact_idle_batch(now=float(now))
+    finally:
+        adapter._maintenance_active = False
+    return {"now": int(now), "trigger": "idle_batch",
+            "compacted": len(compacted),
+            "compacted_ids": [int(value) for value in compacted]}
+
+
+def _cold_gist_ordering(store) -> dict:
+    """The ordering-invariant probe: cold nodes hold gists before queries.
+
+    A node is cold when its decayed fidelity sits below the store's
+    abstraction threshold (``tau_s``). The invariant: every active cold node
+    below the abstraction ceiling (``level < K`` — the tier at which
+    abstraction is architecturally complete) is itself a compacted gist
+    (``meta.abstracted_from`` set). A violation names the offending ids; it
+    is evidence, never repaired.
+    """
+    items = list(store.items())
+    cold = [item for item in items if float(item.fidelity) < float(store.tau_s)]
+    violations = [int(item.id) for item in cold
+                  if (item.meta or {}).get("abstracted_from") is None
+                  and int(item.level) < int(store.K)]
+    return {"cold_active": len(cold),
+            "cold_without_gist": len(violations),
+            "violation_ids": violations,
+            "holds": not violations}
+
+
 def run_policy_matrix(events: list, queries: list, manifest: dict, *,
                       event_bytes: bytes, consumer, state_dir: Path, summarizer,
                       embedder=None, clock=time.monotonic,
@@ -1150,7 +1220,8 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
                       lifecycle_delta=None, lattice_adapter_factory=None,
                       rag_store_factory=None, episode_sink=None,
                       limits: EpisodeLimits | None = None,
-                      served_token_meter=None) -> dict:
+                      served_token_meter=None,
+                      compaction_policy: str = POLICY_EAGER) -> dict:
     """Execute both arms over identical event bytes; the full paired matrix.
 
     Construction/execution order per contract section 5.1: lattice adapter +
@@ -1163,6 +1234,15 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
     ``served_token_meter`` (M13 amendment 3) is the (count_text, identity)
     served-payload metering seam; the default derives it from the policy
     consumer's own tokenizer and fails closed when the consumer has none.
+
+    ``compaction_policy`` (M14 Track A) is the lattice arm's declared
+    compaction policy. ``eager`` (default) is the historical behavior,
+    byte-unchanged. ``lazy`` ingests verbatim level-0 records (zero
+    write-path summarizer calls), compacts a node exactly once at its
+    coldness crossing during the aging replay, and — between the aging
+    replay and the query phase — runs the ``idle_batch_window`` maintenance
+    routine so every cold arc holds a gist before its queries run (the
+    ordering invariant, probed and recorded under ``compaction``).
     """
     lifecycle_reader = lifecycle_reader or _default_lifecycle_reader
     zero_lifecycle = zero_lifecycle or _default_zero_lifecycle
@@ -1174,6 +1254,8 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
     served_meter = _normalize_served_meter(served_token_meter)
     if served_meter is None:
         served_meter = consumer_served_token_meter(consumer)
+    if compaction_policy not in COMPACTION_POLICIES:
+        raise RunnerError(f"compaction policy admits only {COMPACTION_POLICIES!r}")
 
     # Fail-closed consistency: the supplied battery/events must match the
     # manifest and the sealed event bytes exactly (structural validation; the
@@ -1197,7 +1279,12 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
 
     # --- LATTICE arm -------------------------------------------------------
     lattice = lattice_adapter_factory(state_dir / ARM_LATTICE, summarizer)
+    # M14: the declared compaction policy binds before any ingestion; the
+    # store setter is fail-closed (the value was validated above).
+    lattice.store.compaction_policy = compaction_policy
     summarizer_identity = None
+    idle_batch = None
+    ordering = None
     try:
         summarizer_identity = deepcopy(getattr(summarizer, "identity", None))
         lifecycle["000-constructed"] = lifecycle_reader(lattice)
@@ -1213,6 +1300,13 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
             gists = [item for item in items if (item.meta or {}).get("abstracted_from") is not None]
             aging.append({"now": now, "items": len(items), "gists": len(gists),
                           "max_level": max((int(item.level) for item in items), default=0)})
+        if compaction_policy == POLICY_LAZY:
+            # M14 Track A: the maintenance routine while the lattice is idle —
+            # after the aging replay, before any query — so every cold arc
+            # holds a gist when the first retrieval runs (ordering invariant).
+            idle_batch = idle_batch_window(lattice, now=query_at)
+            lifecycle["idle-batch"] = lifecycle_reader(lattice)
+        ordering = _cold_gist_ordering(lattice.store)
         lattice_inventory = build_lattice_inventory(pre_aging, lattice)
     except Exception:
         lattice.close(persist=False)
@@ -1255,12 +1349,26 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
                         episode_sink(row)
         finally:
             lifecycle["final-pre-close"] = lifecycle_reader(lattice)
+        # M14: the store's per-call trigger attribution, captured before
+        # close and cross-checked against the metered ledger below.
+        trigger_report = lattice.store.compaction_trigger_report()
     finally:
         rag.close()
         lattice.close(persist=False)
 
     deltas, violation = _lifecycle_deltas(lifecycle, schedule, lifecycle_delta)
     economics = compute_economics(lifecycle, deltas, violation, rag_lifecycle, rows)
+    final_ledger = lifecycle.get("final-pre-close") or {}
+    ledger_calls = sum(int((final_ledger.get(bucket) or {}).get("summarizer_calls") or 0)
+                       for bucket in ("write", "maintenance"))
+    compaction = {
+        "policy": compaction_policy,
+        "idle_batch_window": idle_batch,
+        "ordering_invariant": ordering,
+        "trigger_attribution": trigger_report,
+        "ledger_summarizer_calls": ledger_calls,
+        "attribution_complete": trigger_report["calls"] == ledger_calls,
+    }
     return {
         "rows": rows,
         "lifecycle": lifecycle,
@@ -1269,6 +1377,7 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
         "rag_lifecycle": rag_lifecycle,
         "economics": economics,
         "aging": aging,
+        "compaction": compaction,
         "lattice_ingest": lattice_ingest,
         "rag_ingest": rag_ingest,
         "summarizer_identity": summarizer_identity,
@@ -1283,6 +1392,11 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
 def _lifecycle_deltas(lifecycle: dict, schedule: list, lifecycle_delta) -> tuple:
     """Named adjacent deltas; any query-phase counter change is a violation."""
     names = ["000-constructed", "001-ingested"] + [f"aging-{i:03d}" for i in range(len(schedule))]
+    if "idle-batch" in lifecycle:
+        # M14 lazy policy: the idle-batch snapshot sits between the aging
+        # replay and the query phase; the query-phase no-maintenance check
+        # then binds idle-batch -> final-pre-close.
+        names.append("idle-batch")
     deltas = {}
     for left, right in zip(names, names[1:]):
         deltas[f"{left}->{right}"] = lifecycle_delta(lifecycle[left], lifecycle[right])
@@ -1622,6 +1736,9 @@ def write_final_evidence(out_dir: Path, *, rows: list, manifest: dict, queries: 
     lifecycle_dir = out_dir / "lifecycle"
     for name, snapshot in matrix["lifecycle"].items():
         _write_json(lifecycle_dir / f"{name}.json", snapshot)
+    # M14 Track A: the declared compaction policy, the idle-batch window, the
+    # ordering-invariant probe, and the per-trigger attribution cross-check.
+    _write_json(lifecycle_dir / "compaction.json", matrix["compaction"])
     _write_json(lifecycle_dir / "economics.json", matrix["economics"])
     statistics = compute_statistics(rows, manifest)
     _write_json(out_dir / "statistics.json", statistics)
@@ -1769,6 +1886,10 @@ def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
     parser.add_argument("--seed", type=int, default=SAMPLING_SEED)
     parser.add_argument("--max-steps", type=int, default=MAX_STEPS)
     parser.add_argument("--output-tokens", type=int, default=OUTPUT_TOKENS)
+    parser.add_argument("--compaction-policy", default=POLICY_EAGER,
+                        help="lattice compaction policy: eager (default, historical "
+                             "behavior) or lazy (M14 Track A: verbatim ingest, "
+                             "threshold-crossing + idle-batch compaction)")
     args = parser.parse_args(argv)
 
     try:
@@ -1777,12 +1898,14 @@ def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
         _closed_value("--seed", args.seed, (SAMPLING_SEED,))
         _closed_value("--max-steps", args.max_steps, (MAX_STEPS,))
         _closed_value("--output-tokens", args.output_tokens, (OUTPUT_TOKENS,))
+        _closed_value("--compaction-policy", args.compaction_policy, COMPACTION_POLICIES)
         checkpoint_identity = None
         if args.development_checkpoint:
             checkpoint_identity = _load_checkpoint_identity(args.development_checkpoint)
 
         if args.dry_run:
             report = dry_run(Path(args.workload), decisive=decisive)
+            report["policy"]["compaction_policy"] = args.compaction_policy
             if checkpoint_identity is not None:
                 report["checkpoint_identity"] = checkpoint_identity
             print(json.dumps(report, indent=1, sort_keys=True))
@@ -1828,6 +1951,7 @@ def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
             "runtime_label": DEVELOPMENT_RUNTIME_LABEL,
             "checkpoint_identity": checkpoint_identity,
             "summarizer_identity": deepcopy(getattr(summarizer_obj, "identity", None)),
+            "compaction_policy": args.compaction_policy,
             "workload": str(args.workload),
         }
         if launch["repo_commit"] == "unknown":
@@ -1876,7 +2000,8 @@ def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
                 clock=clock, lifecycle_reader=lifecycle_reader,
                 zero_lifecycle=zero_lifecycle, lifecycle_delta=lifecycle_delta,
                 lattice_adapter_factory=lattice_adapter_factory,
-                rag_store_factory=rag_store_factory, episode_sink=sink)
+                rag_store_factory=rag_store_factory, episode_sink=sink,
+                compaction_policy=args.compaction_policy)
         except Exception as exc:  # noqa: BLE001 — a stop leaves a partial failed attempt
             stream.close()
             _write_json(out_dir / "attempt.json", {
