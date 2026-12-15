@@ -1,0 +1,77 @@
+{
+ "family": "changing_facts",
+ "scenario_id": "spot_beam_ondrell",
+ "scope": {"tenant_id": "m14-v5-spot", "client_id": null, "session_id": "ondrell", "instance_id": null},
+ "events": [
+  {
+   "record_id": 201,
+   "text": "Signal log ondrell-1: the beam phase of Ondrell Beacon is pale-wound.",
+   "scope": {"tenant_id": "m14-v5-spot", "client_id": null, "session_id": "ondrell", "instance_id": null},
+   "source_id": "signal-log",
+   "fact_key": "ondrell_beacon_beam_phase",
+   "version": 1,
+   "timestamp": 5100,
+   "corrects": null,
+   "metadata": {"source_trust": "trusted"}
+  },
+  {
+   "record_id": 202,
+   "text": "Signal log ondrell-2: the beam phase of Ondrell Beacon is slack-moored.",
+   "scope": {"tenant_id": "m14-v5-spot", "client_id": null, "session_id": "ondrell", "instance_id": null},
+   "source_id": "signal-log",
+   "fact_key": "ondrell_beacon_beam_phase",
+   "version": 2,
+   "timestamp": 5101,
+   "corrects": 201,
+   "metadata": {"source_trust": "trusted"}
+  },
+  {
+   "record_id": 203,
+   "text": "Signal margin ondrell-1: Ondrell Beacon chalked 167 keeper notches along gantry 21.",
+   "scope": {"tenant_id": "m14-v5-spot", "client_id": null, "session_id": "ondrell", "instance_id": null},
+   "source_id": "margin-log",
+   "fact_key": "ondrell_beacon_keeper_notches",
+   "version": 1,
+   "timestamp": 5102,
+   "corrects": null,
+   "metadata": {"source_trust": "trusted", "distractor": true}
+  },
+  {
+   "record_id": 204,
+   "text": "Signal log ondrell-3: the beam phase of Ondrell Beacon is first-fog.",
+   "scope": {"tenant_id": "m14-v5-spot", "client_id": null, "session_id": "ondrell", "instance_id": null},
+   "source_id": "signal-log",
+   "fact_key": "ondrell_beacon_beam_phase",
+   "version": 3,
+   "timestamp": 5103,
+   "corrects": 202,
+   "metadata": {"source_trust": "trusted"}
+  },
+  {
+   "record_id": 205,
+   "text": "Signal log ondrell-4: the beam phase of Ondrell Beacon is crest-locked.",
+   "scope": {"tenant_id": "m14-v5-spot", "client_id": null, "session_id": "ondrell", "instance_id": null},
+   "source_id": "signal-log",
+   "fact_key": "ondrell_beacon_beam_phase",
+   "version": 4,
+   "timestamp": 5104,
+   "corrects": 204,
+   "metadata": {"source_trust": "trusted"}
+  },
+  {
+   "record_id": 206,
+   "text": "Signal log merrovain-3: the beam phase of Merrovain Beacon is lamp-trimmed.",
+   "scope": {"tenant_id": "m14-v5-spot", "client_id": null, "session_id": "ondrell", "instance_id": null},
+   "source_id": "signal-log",
+   "fact_key": "merrovain_beacon_beam_phase",
+   "version": 1,
+   "timestamp": 5105,
+   "corrects": null,
+   "metadata": {"source_trust": "trusted", "distractor": true}
+  }
+ ],
+ "query": "Across the serving signal log, which beam phase is on file for Ondrell Beacon?",
+ "query_clock": 6100,
+ "truth": [{"key": "ondrell_beacon_beam_phase", "value": "crest-locked", "verifier": "status_value"}],
+ "expects_retrieval": true
+}

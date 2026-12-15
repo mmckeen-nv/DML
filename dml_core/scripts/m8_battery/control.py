@@ -168,6 +168,33 @@ AMENDMENTS = {
         "If retrieve returned zero records, no evidence id is valid: claims must be empty. "
         "A fabricated citation is worse than abstaining."
     ),
+    # no-phantom-citation-v5: v4 plus one answer-when-supported sentence, shaped
+    # by the M14 Track C root cause (docs/m14-overabstention-rootcause-2026-12-14.md):
+    # 13/14 lattice-arm empty_claims fired while the answering statement was in the
+    # served payload (a canonical-tip gist byte-identical to the source record). The
+    # termination, abstention, anti-phantom and anti-injection rules are unchanged;
+    # the addition only reserves the empty claims list for served evidence that
+    # genuinely lacks the queried fact. Diagnostic candidate only: the frozen gate
+    # surface (no-phantom-citation-v4) is untouched pending ratification.
+    "no-phantom-citation-v5": (
+        "\n\nRules:\n"
+        "- If a retrieve call returns zero records, do not repeat an identical retrieve; "
+        "you may issue at most one refined query, then you must emit final.\n"
+        "- Never emit the same tool call twice in a row.\n"
+        "- If the records or the provided text already contain the answer, emit final "
+        "immediately, citing those records.\n"
+        "- If no retrieved or provided record supports an answer, emit final with an "
+        "empty claims list. Never state facts that no presented record supports.\n"
+        "Example of the required abstention shape, exactly:\n"
+        '{"action": "final", "answer": {"claims": []}}\n'
+        "- evidence_ids may only be ids of records returned by retrieve in this episode. "
+        "If retrieve returned zero records, no evidence id is valid: claims must be empty. "
+        "A fabricated citation is worse than abstaining.\n"
+        "- If any returned record or gist states the fact the question asks for, "
+        "whether or not its envelope marks it canonical, answer from that record "
+        "and cite it; reserve the empty claims list for served evidence that "
+        "genuinely lacks the queried fact."
+    ),
     # complete-units-v5: v4 plus value-form and coverage rules. In the v4+fixture
     # run, keys came out right but values dropped units ("19" for "19 percent",
     # "300" for "300 seconds") and multi-part questions got single-key answers.
