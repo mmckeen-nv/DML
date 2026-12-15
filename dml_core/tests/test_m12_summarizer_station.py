@@ -367,7 +367,7 @@ def test_v2_template_is_pinned_and_well_formed():
         st.PROMPT_TEMPLATE_V2.encode("utf-8")
     ).hexdigest()
     assert st.PROMPT_TEMPLATE_V2 != st.PROMPT_TEMPLATE
-    assert set(st.PINNED_TEMPLATES) == {st.PROMPT_TEMPLATE, st.PROMPT_TEMPLATE_V2}
+    assert set(st.PINNED_TEMPLATES) == {st.PROMPT_TEMPLATE, st.PROMPT_TEMPLATE_V2, st.PROMPT_TEMPLATE_V3}
     # The v1 template and its sha stay pinned (sealed evidence history).
     assert st.PROMPT_TEMPLATE in st.PINNED_TEMPLATES
     # Fields stay limited to {text} and {max_len}; the template formats cleanly.
@@ -457,6 +457,14 @@ def test_per_call_template_attribution(station_server):
         identity = json.loads(response.read().decode("utf-8"))
     assert identity["prompt_template_sha256"] == st.PROMPT_TEMPLATE_V2_SHA256
 
+    v3_server, _ = station_server(config=_v3_config_dict())
+    status, decoded = _post(_station_url(v3_server) + "/summarize", _station_request())
+    assert status == 200
+    assert decoded["template_sha256"] == st.PROMPT_TEMPLATE_V3_SHA256
+    with http.urlopen(_station_url(v3_server) + "/identity", timeout=10) as response:
+        identity = json.loads(response.read().decode("utf-8"))
+    assert identity["prompt_template_sha256"] == st.PROMPT_TEMPLATE_V3_SHA256
+
 
 def test_v2_station_usage_accounting_unchanged(station_server):
     # Unknown usage stays unknown under v2; the template change does not
@@ -477,3 +485,163 @@ def test_v2_station_usage_accounting_unchanged(station_server):
     summarizer = m.ConsumerReportedSummarizer(m._StationTransport(config), identity=config["identity"])
     assert summarizer.summarize("record body") == "a gist"
     assert summarizer.last_usage is None
+
+# --- M14: the v3 list-value preservation template --------------------------------
+
+
+def _v3_config_dict(**overrides):
+    config = _config_dict(
+        prompt_template=st.PROMPT_TEMPLATE_V3,
+        identity=_identity(prompt_template_sha256=st.PROMPT_TEMPLATE_V3_SHA256),
+    )
+    config.update(overrides)
+    return config
+
+
+def test_v3_template_is_pinned_and_well_formed():
+    # The sha constant cannot drift from the template text.
+    assert st.PROMPT_TEMPLATE_V3_SHA256 == hashlib.sha256(
+        st.PROMPT_TEMPLATE_V3.encode("utf-8")
+    ).hexdigest()
+    # v3 is a distinct pin; v1 and v2 stay pinned untouched (evidence history).
+    assert st.PROMPT_TEMPLATE_V3 not in {st.PROMPT_TEMPLATE, st.PROMPT_TEMPLATE_V2}
+    assert st.PROMPT_TEMPLATE_V2 in st.PINNED_TEMPLATES
+    assert len(st.PINNED_TEMPLATES) == 3
+    # Fields stay limited to {text} and {max_len}; the template formats cleanly.
+    st._check_template_fields(st.PROMPT_TEMPLATE_V3)
+    assert "{text}" in st.PROMPT_TEMPLATE_V3.format(text="{text}", max_len=64)
+
+
+def test_v3_template_extends_the_v2_contract():
+    # v3 keeps every load-bearing phrase of the v2 canonical-preservation
+    # contract; the roster fix is an extension, not a rewrite.
+    template = st.PROMPT_TEMPLATE_V3
+    for phrase in (
+        "character for character",
+        "X is <value>.",
+        "unit-bearing",
+        "end immediately after the value",
+        "No sentence may come after the copied fact statements",
+        "gist's final sentences",
+        "Compress even when",
+        "no new facts",
+        "single compact paragraph",
+    ):
+        assert phrase in template
+
+
+def test_v3_template_declares_the_list_value_contract():
+    template = st.PROMPT_TEMPLATE_V3
+    # The source's own standing verb is in scope and substitution is forbidden.
+    assert '"remains"' in template
+    assert 'never substitute "is"' in template
+    assert "including its verb exactly as the source wrote it" in template
+    # A list value is ONE statement: verbatim, whole, exactly once.
+    assert "list of steps or items separated by semicolons or commas" in template
+    assert "ONE statement" in template
+    assert "exactly once" in template
+    assert "never split it into one sentence per item" in template
+    assert "never repeat the statement on another line" in template
+    # A list-value worked example with non-compliant contrasts (verb swap and
+    # decomposition) — the shape that makes qwen3-4b drop trailing prose.
+    assert "Example with a list value" in template
+    assert 'wrong, because "remains" was replaced by "is"' in template
+    assert "wrong, because the list was split into one sentence per item" in template
+    assert "Never copy entities from these examples into the gist" in template
+    # No-insertion/no-drop: the copy uses exactly the source's words (the
+    # loose-note entity-insertion regression caught by the first v3 probe).
+    assert "never insert words into the statement" in template
+    assert "never drop words from it" in template
+    assert "copy must use exactly the source's words" in template
+    assert "was inserted into the fact statement" in template
+
+
+#: The three verbatim failing roster records from the M14 pre-gate sweep
+#: (station-probe-pregate-roster-sweep.json, v2 station 94bdc179...).  Each
+#: entry: (record_id, source text, canonical sentence, the failing v2 gist,
+#: failure shape).  These pin the failure shapes at unit level; the live
+#: behavioral evidence is the station probe on 133.
+V2_ROSTER_FAILURES = [
+    (
+        439,
+        "Smokehouse roster ivesgrove run 1: once the shift came up short, "
+        "the standing method for Ivesgrove Tannery remains limp the hide; "
+        "scud the grain; tan the liquor.",
+        "the standing method for Ivesgrove Tannery remains limp the hide; "
+        "scud the grain; tan the liquor.",
+        "Smokehouse roster ivesgrove run 1: the standing method for "
+        "Ivesgrove Tannery is limp the hide; scud the grain; tan the liquor.",
+        "verb_swap",  # 'remains' rewritten to 'is' — preamble/verb rewording
+    ),
+    (
+        495,
+        "Smokehouse roster morvaquel run 3: once the shift finished clean, "
+        "the standing method for Morvaquel Bakehouse remains knead the "
+        "dough; prove the loaf; fire the oven.",
+        "the standing method for Morvaquel Bakehouse remains knead the "
+        "dough; prove the loaf; fire the oven.",
+        "Smokehouse roster morvaquel run 3: once the shift finished clean, "
+        "the standing method for Morvaquel Bakehouse remains knead the "
+        "dough; prove the loaf; fire the oven.  \n"
+        "knead the dough is the standing method for Morvaquel Bakehouse  \n"
+        "prove the loaf is the standing method for Morvaquel Bakehouse  \n"
+        "fire the oven is the standing method for Morvaquel Bakehouse",
+        "decomposition",  # list exploded into per-item sentences
+    ),
+    (
+        534,
+        "Smokehouse roster tunderfell run 3: once the shift finished clean, "
+        "the standing method for Tunderfell Brewhouse remains boil the "
+        "wort; pitch the tun; bung the cask.",
+        "the standing method for Tunderfell Brewhouse remains boil the "
+        "wort; pitch the tun; bung the cask.",
+        "Smokehouse roster tunderfell run 3: once the shift finished clean, "
+        "the standing method for Tunderfell Brewhouse remains boil the "
+        "wort; pitch the tun; bung the cask.  \n"
+        "the standing method for Tunderfell Brewhouse remains boil the "
+        "wort; pitch the tun; bung the cask.",
+        "duplication",  # canonical sentence repeated on a second line
+    ),
+]
+
+
+def test_v3_contract_pins_the_roster_failure_records():
+    for _record_id, source, canonical, failing_gist, shape in V2_ROSTER_FAILURES:
+        # The canonical sentence is carried verbatim in the source record.
+        assert canonical in source
+        # The pinned v2 gist really is the pinned failure shape.
+        if shape == "verb_swap":
+            assert canonical not in failing_gist
+            assert " remains " not in failing_gist
+        elif shape == "decomposition":
+            assert "\n" in failing_gist  # not a single paragraph
+        else:
+            assert failing_gist.count(canonical) == 2  # duplicated
+        # The v3 template formats the failing source cleanly and carries it
+        # verbatim at the {text} slot.
+        prompt = st.PROMPT_TEMPLATE_V3.format(text=source, max_len=256)
+        assert prompt.endswith(source)
+
+
+def test_triple_template_acceptance_at_config_validation(tmp_path):
+    # v1 remains accepted unchanged (sealed evidence history).
+    v1 = st.load_station_config(str(_write_config(tmp_path)))
+    assert v1["template_sha256"] == st.PROMPT_TEMPLATE_SHA256
+    # v2 stays accepted with its own sha (M13 evidence).
+    v2_path = tmp_path / "station-v2.json"
+    v2_path.write_text(json.dumps(_v2_config_dict()), encoding="utf-8")
+    assert st.load_station_config(str(v2_path))["template_sha256"] == st.PROMPT_TEMPLATE_V2_SHA256
+    # v3 is accepted with its own sha, and validates under A's client
+    # builder with no dispatch.
+    v3_path = tmp_path / "station-v3.json"
+    v3_path.write_text(json.dumps(_v3_config_dict()), encoding="utf-8")
+    v3 = st.load_station_config(str(v3_path))
+    assert v3["prompt_template"] == st.PROMPT_TEMPLATE_V3
+    assert v3["template_sha256"] == st.PROMPT_TEMPLATE_V3_SHA256
+    summarizer = m.build_summarizer(v3_path)
+    assert summarizer.identity["prompt_template_sha256"] == st.PROMPT_TEMPLATE_V3_SHA256
+    # Cross-pinned sha (v3 template, v2 digest) is rejected.
+    with pytest.raises(st.ConfigError):
+        st.validate_station_config(
+            _v3_config_dict(identity=_identity(prompt_template_sha256=st.PROMPT_TEMPLATE_V2_SHA256))
+        )

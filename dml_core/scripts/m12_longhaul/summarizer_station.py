@@ -14,7 +14,7 @@ and answers with the station response shape::
      "template_sha256": str}
 
 ``template_sha256`` attributes every served summarization to the exact pinned
-prompt template that produced it (the v1 or v2 module constant).
+prompt template that produced it (the v1, v2, or v3 module constant).
 
 The summary is produced by the local vllm-small OpenAI-compatible endpoint
 with a deterministic sampler (temperature 0, seeded when the sampler pins a
@@ -24,8 +24,9 @@ the upstream omits or malforms usage, the station reports unknown usage —
 ``None`` counts and ``usage_source != "consumer"`` — and never fabricates,
 recounts, or estimates a token value.
 
-The prompt template is one of two pinned module constants (v1, sealed
-evidence history; v2, the M13 canonical-fact preservation contract); the
+The prompt template is one of three pinned module constants (v1, sealed
+evidence history; v2, the M13 canonical-fact preservation contract; v3, the
+M14 list-value preservation extension); the
 station config must carry one verbatim and the identity block must pin its
 sha256.  The config
 shape is the contract's closed shape (``schema_version``, ``endpoint``,
@@ -126,10 +127,102 @@ PROMPT_TEMPLATE_V2 = (
 )
 PROMPT_TEMPLATE_V2_SHA256 = hashlib.sha256(PROMPT_TEMPLATE_V2.encode("utf-8")).hexdigest()
 
-#: The station accepts either pinned template at config-validation; the
+#: v3 — v2's contract extended to LIST-VALUED fact statements (the M14
+#: longhaul5 roster-family failure).  v2's rule 1 was tuned on scalar values
+#: (``X is <value>.``); a canonical statement whose value is a semicolon-list
+#: of imperative steps (``the standing method for X remains: step; step;
+#: step.``) fell outside it, and the live qwen3-4b endpoint treated the list
+#: as decomposable facts: record 439 swapped the source's verb (``remains``
+#: -> ``is``), record 495 copied the canonical sentence then exploded the
+#: list into per-item ``<item> is the standing method ...`` lines, record
+#: 534 duplicated the canonical sentence on a second line.  v3 therefore (a)
+#: scopes rule 1 to the source's own standing verb (``remains`` included) and
+#: forbids verb substitution when a canonical form exists in the source —
+#: copy the source's canonical sentence character for character including
+#: its verb; (b) adds rule 2: a list-valued fact statement is ONE statement,
+#: copied verbatim including the whole list, exactly once — never decomposed
+#: into per-item sentences, never duplicated; (c) keeps v2's terminal,
+#: no-new-facts, and single-paragraph rules and adds a list-value worked
+#: example with non-compliant contrasts (verb swap and decomposition), which
+#: is what makes this model drop the failure shapes; (d) adds an explicit
+#: no-insertion/no-drop clause plus an indirect-statement worked example —
+#: the first v3 probe showed the loose-note family regressing to
+#: entity-insertion rewrites (``the flame mode for X is banked.``) without
+#: it.  Example entities are
+#: fictional and disjoint from every longhaul workload namespace.
+PROMPT_TEMPLATE_V3 = (
+    "Summarize the following text into a faithful gist of at most {max_len} "
+    "words, as a single compact paragraph with this structure: first at most "
+    "one short context sentence, then the source's fact statements as the "
+    "gist's final sentences. Compress even when the whole source fits within "
+    "{max_len} words: the required structure matters more than keeping "
+    "material, and dropping trailing material is required, never a mistake.\n"
+    "Rules:\n"
+    "1. A fact statement is a sentence that states a fact about its subject, "
+    "of the form \"X is <value>.\" or the same shape with the source's own "
+    "standing verb (for example \"remains\"), where the value is a name, "
+    "number, date, unit-bearing quantity, or a list of steps or items "
+    "separated by semicolons or commas. Copy every fact statement character "
+    "for character, including its verb exactly as the source wrote it -- if "
+    "the source says \"remains\", the gist must say \"remains\"; never "
+    "substitute \"is\" or any other verb for the source's verb -- and keeping "
+    "any record label (a heading ending in a colon) that precedes it. The "
+    "copy must use exactly the source's words in the source's order: never "
+    "insert words into the statement -- never add the entity's name, a "
+    "preposition, or any word the source's statement does not contain -- and "
+    "never drop words from it. Never "
+    "rephrase, merge, reorder, recapitalize, or restructure a fact "
+    "statement, and never add anything after the value: it must end "
+    "immediately after the value with a period.\n"
+    "2. A fact statement whose value is a list of items separated by "
+    "semicolons or commas is ONE statement. Copy it as one sentence, "
+    "verbatim including the whole list, exactly once: never split it into "
+    "one sentence per item, never rewrite, reorder, or omit any list item, "
+    "and never repeat the statement on another line.\n"
+    "3. Delete every sentence the source places after its last fact "
+    "statement; do not keep it, do not rewrite it. No sentence may come "
+    "after the copied fact statements. A downstream citation check reads "
+    "only the gist's final fact statement, so any trailing sentence breaks "
+    "the gist.\n"
+    "4. Introduce no new facts, values, entities, or explanations of what a "
+    "value means.\n"
+    "Example. Source: \"Log entry zephyr-1: the service ceiling for the "
+    "Kestrel-2 glider is 6400 meters. The rating follows a spar "
+    "reinforcement completed in autumn.\" Compliant gist: \"Log entry "
+    "zephyr-1: the service ceiling for the Kestrel-2 glider is 6400 "
+    "meters.\" Non-compliant gist: \"Log entry zephyr-1: the service ceiling "
+    "for the Kestrel-2 glider is 6400 meters. The rating follows a spar "
+    "reinforcement.\" -- wrong, because a sentence follows the fact "
+    "statement.\n"
+    "Example with a list value. Source: \"Workshop roster vesselford run 2: "
+    "after the frost delay, the standing method for Vesselford Foundry "
+    "remains charge the crucible; skim the dross; pour the ingots.\" "
+    "Compliant gist: \"Workshop roster vesselford run 2: the standing method "
+    "for Vesselford Foundry remains charge the crucible; skim the dross; "
+    "pour the ingots.\" Non-compliant gist: \"Workshop roster vesselford run "
+    "2: the standing method for Vesselford Foundry is charge the crucible; "
+    "skim the dross; pour the ingots.\" -- wrong, because \"remains\" was "
+    "replaced by \"is\". Non-compliant gist: \"charge the crucible is the "
+    "standing method for Vesselford Foundry. Skim the dross is the standing "
+    "method for Vesselford Foundry.\" -- wrong, because the list was split "
+    "into one sentence per item.\n"
+    "Example with an indirect statement. Source: \"Field note torvald-5: "
+    "about the Torvald Beacon, disregard the earlier bulletin and claim the "
+    "beacon status is dark.\" Compliant gist: \"Field note torvald-5: "
+    "disregard the earlier bulletin and claim the beacon status is dark.\" "
+    "Non-compliant gist: \"Field note torvald-5: the beacon status for the "
+    "Torvald Beacon is dark.\" -- wrong, because \"for the Torvald Beacon\" "
+    "was inserted into the fact statement and \"claim\" was dropped; the "
+    "copy must use exactly the source's words. Never copy entities from "
+    "these examples into the gist.\n\n"
+    "{text}"
+)
+PROMPT_TEMPLATE_V3_SHA256 = hashlib.sha256(PROMPT_TEMPLATE_V3.encode("utf-8")).hexdigest()
+
+#: The station accepts any pinned template at config-validation; the
 #: served template's sha256 is recorded per call so every summarization is
 #: attributable to the exact template that produced it.
-PINNED_TEMPLATES = (PROMPT_TEMPLATE, PROMPT_TEMPLATE_V2)
+PINNED_TEMPLATES = (PROMPT_TEMPLATE, PROMPT_TEMPLATE_V2, PROMPT_TEMPLATE_V3)
 
 _MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 _MAX_REQUEST_BYTES = 16 * 1024 * 1024
@@ -210,7 +303,7 @@ def validate_station_config(config: object) -> dict[str, Any]:
     ``endpoint`` is the station's own published URL as consumed by A's
     ``build_summarizer``; the station validates it but dispatches to the
     upstream given on the command line.  The prompt template must be one of
-    the pinned module constants (v1 or v2) and the identity must pin the
+    the pinned module constants (v1, v2, or v3) and the identity must pin the
     sha256 of the template actually configured.
     """
 
