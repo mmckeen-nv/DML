@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from daystrom_dml.contracts.profile import PROFILE_ID
@@ -1531,3 +1532,346 @@ def test_preflight_smoke_failure_burns_no_attempt(mini_workload, tmp_path,
     assert "preflight consumer smoke failed closed" in err
     assert "Tool schema differs" in err
     assert not out_dir.exists()  # the smoke precedes the evidence dir entirely
+
+
+# ---------------------------------------------------------------------------
+# M14 Track B: serving-plan thrift — canonical-coverage co-serving proofs.
+#
+# Offline backend-level doubles (the test_served_metering_direct_backends
+# pattern): the adapter, store lineage, and embedder are scripted; the
+# LatticeRetrieveBackend under test is the production code.
+# ---------------------------------------------------------------------------
+
+THRIFT_METER = (lambda text: len(text.split()), "tokenizer-sha256:" + "a" * 64)
+THRIFT_FACT = "hotline_project_0_phase"
+THRIFT_SCOPE = {"tenant_id": "t", "client_id": None,
+                "session_id": None, "instance_id": None}
+
+
+class _ThriftItem:
+    """Minimal MemoryItem double (id/text/level/meta/embedding/summary)."""
+
+    def __init__(self, id, text, *, level=0, meta=None, embedding=()):
+        self.id, self.text, self.level = id, text, level
+        self.meta = meta or {}
+        self.embedding = list(embedding)
+        self.timestamp, self.fidelity, self.salience = 0.0, 1.0, 1.0
+        self.summary_of = []
+
+    def cached_summary(self, max_len=128):
+        return self.text  # short test texts: the presentation is the full text
+
+
+def _thrift_leaf(id, value, *, version, key=THRIFT_FACT, embedding=()):
+    return _ThriftItem(
+        id, f"Correction: the hotline project 0 project phase is {value}.",
+        level=0, meta={"claim_key": key, "claim_version": version},
+        embedding=embedding)
+
+
+class _ThriftAdapter:
+    """Adapter double: a scripted primary report over a scripted lineage.
+
+    ``lineage`` maps a gist id to its one-hop drill-down items; the serving
+    envelope is rebuilt per call so Track B annotation never leaks between
+    calls.
+    """
+
+    def __init__(self, items, serving_items, lineage, *, embedder=None):
+        self._items = items
+        self._serving_items = serving_items
+        self._lineage = {int(key): list(value) for key, value in lineage.items()}
+        if embedder is not None:
+            self.embedder = embedder
+        self.store = SimpleNamespace(
+            lineage_drilldown=lambda item_id, **scope:
+            list(self._lineage.get(int(item_id), [])))
+
+    def _context_summary_chars(self):
+        return 10_000
+
+    def retrieve_context(self, query, top_k=10, as_of=None,
+                         include_quarantined=False, **scope):
+        entries = [dict(entry) for entry in self._serving_items]
+        return {"items": [dict(item) for item in self._items],
+                "top_k": top_k,
+                "serving": {
+                    "schema_version": "dml-serving-level-report-v1",
+                    "count": len(entries),
+                    "max_level": max((entry["level"] for entry in entries), default=0),
+                    "served_gist": any(e["serving"] == "gist" for e in entries),
+                    "items": entries},
+                "cost": {}}
+
+
+def _thrift_backend(adapter, *, co_serve=True, target_facts=(THRIFT_FACT,),
+                    query_class="cold_gist"):
+    query = {"class": query_class, "target_facts": list(target_facts)}
+    return runner.LatticeRetrieveBackend(adapter, query,
+                                         served_meter=THRIFT_METER,
+                                         co_serve=co_serve)
+
+
+def _thrift_retrieve(backend, question="What is the current project phase?"):
+    return backend.retrieve_context(question, top_k=10, as_of=0.0, **THRIFT_SCOPE)
+
+
+def _gist_topped_adapter(gist_text, *, leaves, gist_id=42, gist_level=2):
+    """A one-item serving plan topped by a gist over the given lineage leaves."""
+    items = [{"id": str(gist_id), "text": gist_text}]
+    serving_items = [{"id": gist_id, "level": gist_level, "serving": "gist",
+                      "source_ids": [int(leaf.id) for leaf in leaves]}]
+    return _ThriftAdapter(items, serving_items, {gist_id: leaves})
+
+
+def test_co_serve_skipped_when_gist_canonical_coverage_complete():
+    """The economics case: a gist whose served text canonically states every
+    served-fact tip stays gist-only — no co-served source, no extra bytes."""
+    leaves = [_thrift_leaf(11, "planning", version=1),
+              _thrift_leaf(13, "construction", version=3)]
+    gist_text = "The hotline project 0 project phase is construction."
+    backend = _thrift_backend(_gist_topped_adapter(gist_text, leaves=leaves))
+    report = _thrift_retrieve(backend)
+    assert [item["id"] for item in report["items"]] == ["42"]  # gist-only
+    dispatch = backend.dispatches[0]
+    assert dispatch["via"] == "primary" and dispatch["co_served"] is None
+    assert dispatch["items"] == ["42"]
+    entry = dispatch["serving"]["items"][0]
+    assert entry["gist_canonical_complete"] is True
+    # Metering covers exactly the gist-only payload.
+    assert dispatch["served_tokens"] == len(gist_text.split())
+    assert dispatch["served_payload_sha256"] == hashlib.sha256(
+        gist_text.encode("utf-8")).hexdigest()
+
+
+def test_co_serve_fires_on_incomplete_coverage_and_is_metered():
+    """The thrift case: the gist restructured the tip out of canonical form,
+    so the SAME dispatch co-serves the tip's level-0 lineage record — and
+    the served-payload meter covers the co-served bytes automatically."""
+    leaves = [_thrift_leaf(11, "planning", version=1),
+              _thrift_leaf(13, "construction", version=3)]
+    gist_text = ("The current phase of hotline project 0 was recently "
+                 "designated at commissioning review.")  # no canonical tail
+    backend = _thrift_backend(_gist_topped_adapter(gist_text, leaves=leaves))
+    report = _thrift_retrieve(backend)
+    # The current tip (max claim_version), not the superseded v1 record.
+    tip_text = leaves[1].text
+    assert [item["id"] for item in report["items"]] == ["42", "13"]
+    co_served = report["items"][1]
+    assert co_served["co_served_source"] is True
+    assert co_served["co_served_for"] == "42"
+    assert co_served["level"] == 0
+    dispatch = backend.dispatches[0]
+    assert dispatch["co_served"] == {
+        "gist_id": 42, "source_id": "13",
+        "reason": "incomplete_canonical_coverage"}
+    entry = dispatch["serving"]["items"][0]
+    assert entry["gist_canonical_complete"] is False
+    # Metering includes the co-served payload bytes in the same dispatch.
+    payload = runner.SERVED_PAYLOAD_JOINER.join([gist_text, tip_text])
+    assert dispatch["served_tokens"] == len(payload.split())
+    assert dispatch["served_payload_sha256"] == hashlib.sha256(
+        payload.encode("utf-8")).hexdigest()
+    assert dispatch["served_token_counts_estimated"] is False
+
+
+def test_co_serve_picks_highest_relevance_missing_tip():
+    """Two missing tips: the adapter's own embedder ranks the lineage
+    sources against the model's query; the more relevant one is co-served."""
+    alpha = _thrift_leaf(21, "40 units", version=1, key="alpha_valve_setpoint",
+                         embedding=(0.0, 1.0))
+    beta = _thrift_leaf(22, "75 units", version=1, key="beta_valve_setpoint",
+                        embedding=(1.0, 0.0))
+    gist_text = "Both valve setpoints were reviewed at the last inspection."
+    adapter = _gist_topped_adapter(gist_text, leaves=[alpha, beta])
+    adapter.embedder = SimpleNamespace(
+        embed=lambda text: np.array(
+            [1.0 if "beta" in text else 0.0, 1.0 if "alpha" in text else 0.0]))
+    backend = _thrift_backend(
+        adapter, target_facts=("alpha_valve_setpoint", "beta_valve_setpoint"))
+    report = _thrift_retrieve(backend, question="What is the beta valve setpoint?")
+    dispatch = backend.dispatches[0]
+    assert dispatch["co_served"]["source_id"] == "22"  # the beta tip
+    assert [item["id"] for item in report["items"]] == ["42", "22"]
+
+
+def test_co_serve_resolves_multilevel_lineage_to_level0():
+    """A level-3 gist over a level-1 gist over level-0 records: the co-served
+    record is the level-0 leaf (the lineage handle's record), never an
+    intermediate gist."""
+    leaf = _thrift_leaf(31, "construction", version=3)
+    mid = _ThriftItem(32, "intermediate gist without the canonical tail",
+                      level=1, meta={"claim_key": THRIFT_FACT})
+    gist_text = "A summary of summaries, all structure lost."
+    items = [{"id": "43", "text": gist_text}]
+    serving_items = [{"id": 43, "level": 3, "serving": "gist", "source_ids": [32]}]
+    adapter = _ThriftAdapter(items, serving_items, {43: [mid], 32: [leaf]})
+    backend = _thrift_backend(adapter)
+    report = _thrift_retrieve(backend)
+    dispatch = backend.dispatches[0]
+    assert dispatch["co_served"]["source_id"] == "31"
+    co_served = report["items"][1]
+    assert co_served["id"] == "31" and co_served["level"] == 0
+    assert dispatch["serving"]["items"][0]["gist_canonical_complete"] is False
+
+
+def test_co_serve_only_for_gist_topped_plans_and_cap_one():
+    """Record-topped plans never co-serve (the gist-first economics are
+    declared for gist tops); a gist top with TWO incomplete gists co-serves
+    at most one source — the top gist's."""
+    incomplete = [_thrift_leaf(51, "construction", version=3)]
+    other = [_thrift_leaf(52, "75 units", version=1, key="beta_valve_setpoint")]
+    items = [{"id": "61", "text": "top gist, structure lost"},
+             {"id": "62", "text": "second gist, also structure lost"}]
+    serving_items = [
+        {"id": 61, "level": 2, "serving": "gist", "source_ids": [51]},
+        {"id": 62, "level": 2, "serving": "gist", "source_ids": [52]}]
+    adapter = _ThriftAdapter(items, serving_items, {61: incomplete, 62: other})
+    backend = _thrift_backend(
+        adapter, target_facts=(THRIFT_FACT, "beta_valve_setpoint"))
+    report = _thrift_retrieve(backend)
+    dispatch = backend.dispatches[0]
+    # Exactly one co-served source: the TOP gist's missing tip (cap = 1).
+    assert [item["id"] for item in report["items"]] == ["61", "62", "51"]
+    assert dispatch["co_served"]["gist_id"] == 61
+    # ...but BOTH gist entries carry the sufficiency declaration.
+    served = {entry["id"]: entry for entry in dispatch["serving"]["items"]}
+    assert served[61]["gist_canonical_complete"] is False
+    assert served[62]["gist_canonical_complete"] is False
+
+    # A record-topped plan with the same incomplete gist below it: no co-serve.
+    record_top_items = [{"id": "70", "text": "The raw record is canonical."},
+                        {"id": "61", "text": "gist below, structure lost"}]
+    record_top_serving = [
+        {"id": 70, "level": 0, "serving": "record", "source_ids": []},
+        {"id": 61, "level": 2, "serving": "gist", "source_ids": [51]}]
+    adapter2 = _ThriftAdapter(record_top_items, record_top_serving, {61: incomplete})
+    backend2 = _thrift_backend(adapter2)
+    report2 = _thrift_retrieve(backend2)
+    assert [item["id"] for item in report2["items"]] == ["70", "61"]
+    assert backend2.dispatches[0]["co_served"] is None
+    # The record entry is not annotated; the gist entry still is.
+    entries = backend2.dispatches[0]["serving"]["items"]
+    assert "gist_canonical_complete" not in entries[0]
+    assert entries[1]["gist_canonical_complete"] is False
+
+
+def test_co_serve_declared_off_disables_annotation_and_append():
+    """The before/after seam: co_serve=False is the pre-Track-B behavior,
+    declared in the backend identity."""
+    leaves = [_thrift_leaf(13, "construction", version=3)]
+    adapter = _gist_topped_adapter("Structure lost entirely.", leaves=leaves)
+    backend = _thrift_backend(adapter, co_serve=False)
+    report = _thrift_retrieve(backend)
+    assert backend.identity["co_serving"] == "off"
+    assert [item["id"] for item in report["items"]] == ["42"]
+    dispatch = backend.dispatches[0]
+    assert dispatch["co_served"] is None
+    assert "gist_canonical_complete" not in dispatch["serving"]["items"][0]
+    on = _thrift_backend(adapter)
+    assert on.identity["co_serving"] == \
+        "lineage_source_on_incomplete_canonical_coverage"
+
+
+def test_canonical_assessment_edge_shapes():
+    """Vacuous completeness (no canonical served facts) vs unverifiable
+    lineage (named but unresolvable) — both declared, neither inferred."""
+    procedural = _ThriftItem(81, "Episode 2: the recipe 0 task failed; redo it.",
+                             level=0, meta={"claim_key": THRIFT_FACT,
+                                            "claim_version": 1})
+    backend = _thrift_backend(_gist_topped_adapter(
+        "The recipe runs were mixed.", leaves=[procedural]))
+    _thrift_retrieve(backend)
+    # No canonical-form fact in the lineage: nothing canonical is owed.
+    assert backend.dispatches[0]["serving"]["items"][0][
+        "gist_canonical_complete"] is True
+    assert backend.dispatches[0]["co_served"] is None
+
+    orphan = _thrift_backend(_gist_topped_adapter("Anything.", leaves=[]))
+    _thrift_retrieve(orphan)
+    # The envelope names a gist whose lineage resolves to nothing: coverage
+    # is unverifiable and declared incomplete — with nothing to co-serve.
+    assert orphan.dispatches[0]["serving"]["items"][0][
+        "gist_canonical_complete"] is False
+    assert orphan.dispatches[0]["co_served"] is None
+
+
+def test_drill_shaped_scenario_dispatch_count_reduction():
+    """The Track-B payoff on a synthetic drill-shaped policy: retrieve, and
+    drill (a second retrieve round-trip) iff the served payload lacks the
+    fact's canonical terminal statement. Pre-Track-B the incomplete gist
+    forces the drill; with co-serving the fact arrives in the FIRST
+    dispatch. Dispatch count: 2 -> 1."""
+    leaves = [_thrift_leaf(11, "planning", version=1),
+              _thrift_leaf(13, "construction", version=3)]
+    gist_text = ("The current phase of hotline project 0 was recently "
+                 "designated at commissioning review.")
+    value = "construction"
+
+    def drill_shaped_policy_dispatches(*, co_serve):
+        adapter = _gist_topped_adapter(gist_text, leaves=leaves)
+        backend = _thrift_backend(adapter, co_serve=co_serve)
+        report = _thrift_retrieve(backend)
+        served = runner.SERVED_PAYLOAD_JOINER.join(
+            item["text"] for item in report["items"])
+        if not runner._canonically_covered(served, value):
+            # The unforced drill round-trip (the m13 clause-2 fan-out).
+            report = _thrift_retrieve(backend, question="phase drill-down")
+        return len(backend.dispatches), report
+
+    before, _ = drill_shaped_policy_dispatches(co_serve=False)
+    after, report = drill_shaped_policy_dispatches(co_serve=True)
+    assert before == 2
+    assert after == 1
+    # The single dispatch carries the canonical fact (the co-served tip).
+    served = runner.SERVED_PAYLOAD_JOINER.join(
+        item["text"] for item in report["items"])
+    assert runner._canonically_covered(served, value)
+
+
+def test_canonical_form_helpers():
+    """The frozen status_value shape: terminal ' is <value>.' only."""
+    assert runner._canonical_terminal_value(
+        "The hotline project 0 project phase is construction.") == "construction"
+    assert runner._canonical_terminal_value("No canonical tail here") is None
+    assert runner._canonical_terminal_value("ends is.") is None
+    assert runner._canonical_terminal_value(None) is None
+    # Terminal-statement coverage: mid-sentence mentions do not count.
+    assert runner._canonically_covered(
+        "The phase is construction. Other text follows.", "construction")
+    assert runner._canonically_covered(
+        "Leading clause; the phase is construction.", "construction")
+    assert not runner._canonically_covered(
+        "The phase is constructional.", "construction")
+    assert not runner._canonically_covered(
+        "The phase designates construction.", "construction")
+    assert not runner._canonically_covered(
+        "is constructional. the phase is construction", "construction")
+
+
+def test_gist_canonical_complete_in_matrix_envelope(mini_workload, tmp_path):
+    """Matrix level: every served gist entry of every lattice row's
+    serving-level report envelope declares gist_canonical_complete (bool);
+    record entries are never annotated; any co-served source rides the SAME
+    dispatch record (items + metered payload), never a new dispatch."""
+    matrix = run_mini(mini_workload, tmp_path)
+    checked = 0
+    for row in matrix["rows"]:
+        if row["arm"] != "lattice" or not row["serving"]:
+            continue
+        for entry in row["serving"]["items"]:
+            if entry["serving"] == "gist":
+                assert type(entry["gist_canonical_complete"]) is bool
+                checked += 1
+            else:
+                assert "gist_canonical_complete" not in entry
+        for dispatch in row["retrievals"]:
+            co_served = dispatch.get("co_served")
+            if co_served is None:
+                continue
+            assert dispatch["via"] == "primary"  # one dispatch, not a drill
+            assert co_served["reason"] == "incomplete_canonical_coverage"
+            assert co_served["source_id"] in dispatch["items"]
+            # The co-served payload is inside the metered served bytes.
+            assert dispatch["served_tokens"] > 0
+    assert checked > 0

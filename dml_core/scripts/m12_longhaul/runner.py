@@ -807,6 +807,62 @@ def _meter_served_payload(items, served_meter) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# M14 Track B (2026-12-15): serving-plan thrift — canonical-coverage co-serving.
+#
+# The defect (m13 clause-2 decomposition): per dispatch the lattice serves
+# ~2.4x cheaper than the flood, but lineage drill-down round-trips fan out
+# (211 lattice dispatches vs 138 rag) and spend the advantage. The drill is
+# largely unforced: it fires when the served gist text lost a fact's
+# canonical form (the frozen status_value shape: a terminal
+# `` is <value>.`` statement), not when the policy truly needs history.
+#
+# The fix is serving-side and declared: when the serving plan's TOP item is
+# a gist (level > 0), the backend checks the gist's SERVED text for
+# canonical-form coverage of the served fact set — the current tip
+# (max claim_version per claim_key) of each level-0 lineage leaf whose
+# claim_key is in the query's declared target_facts. The answer key (truth
+# values) is NEVER consulted: the fact set is derived from the gist's own
+# lineage handles and the query's declared target facts only. If coverage
+# is INCOMPLETE (a tip value missing or restructured out of canonical
+# form), the plan co-serves the missing tip's highest-relevance level-0
+# lineage record IN THE SAME DISPATCH — appended to the presentation as a
+# ``co_served_source`` entry — instead of spending a drill round-trip. At
+# most one co-served source per dispatch; the served-payload metering runs
+# after the append, so co-served bytes are metered automatically.
+#
+# Sufficiency metadata: every served gist entry of the (backend-owned)
+# dml-serving-level-report-v1 envelope gains ``gist_canonical_complete:
+# bool`` so the policy's drill reflex has a declared signal to trust. The
+# frozen schema, the verifier, and the RAG arm are untouched.
+# ---------------------------------------------------------------------------
+
+def _canonical_terminal_value(text):
+    """The status_value tail of a record text: '<head> is <value>.' exactly.
+
+    Mirrors the frozen verifier (scripts.m8_battery.verifiers.status_value);
+    None when the text is not in canonical form.
+    """
+    if not isinstance(text, str) or not text.endswith("."):
+        return None
+    head, separator, value = text[:-1].rpartition(" is ")
+    if not separator or not head.strip() or not value:
+        return None
+    return value
+
+
+def _canonically_covered(gist_text: str, value: str) -> bool:
+    """True iff the gist text carries ' is <value>.' as a terminal statement."""
+    needle = f" is {value}."
+    start = gist_text.find(needle)
+    while start != -1:
+        end = start + len(needle)
+        if end == len(gist_text) or gist_text[end].isspace():
+            return True
+        start = gist_text.find(needle, start + 1)
+    return False
+
+
 class LatticeRetrieveBackend:
     """Lattice arm facade: gist-first retrieve_context + the declared drill-down plan.
 
@@ -818,23 +874,171 @@ class LatticeRetrieveBackend:
     ``store.lineage_drilldown`` for each gist in the primary report); results
     are deduplicated by backend record id in primary -> history -> lineage
     order (contract section 5.3).
+
+    M14 Track B: a gist-topped serving plan whose top gist's canonical
+    coverage of the served fact set is incomplete co-serves the missing
+    tip's highest-relevance level-0 lineage source in the SAME dispatch
+    (``co_served_source`` presentation entry, at most one per dispatch) and
+    every served gist entry declares ``gist_canonical_complete`` in the
+    backend-owned serving-level report envelope.
     """
 
     production_profile_id = PROFILE_ID
 
-    def __init__(self, adapter, query: dict, *, served_meter=None) -> None:
+    def __init__(self, adapter, query: dict, *, served_meter=None,
+                 co_serve: bool = True) -> None:
         self._adapter = adapter
         self._query = query
         self._served_meter = _normalize_served_meter(served_meter)
+        self._co_serve = bool(co_serve)
         self.dispatches: list[dict] = []
         self.identity = {
             "kind": "dml_lattice_gist_first",
             "embedding_identity": m11.EMBEDDING_IDENTITY,
             "retrieval": "gist_first_with_declared_lineage_drilldown",
+            # M14 Track B, declared as a backend property (not schema).
+            "co_serving": ("lineage_source_on_incomplete_canonical_coverage"
+                           if self._co_serve else "off"),
             # Serves the full presented schema maximum; no clamp (the lattice
             # store has no frozen top_k limit of its own).
             "top_k_cap": PRESENTED_TOP_K_CAP,
         }
+
+    def _lineage_leaves(self, item_id, *, scope: dict, _seen=None) -> list:
+        """The level-0 lineage leaves of a gist, scope-checked at every hop.
+
+        A gist's one-hop lineage handle may itself be a gist (e.g. a level-4
+        gist over level-3 sources); canonical facts live on the level-0
+        records, so the resolution recurses. Cycles and self-references fail
+        closed by visitation, not by depth guessing.
+        """
+        seen = _seen if _seen is not None else set()
+        if item_id in seen:
+            return []
+        seen.add(item_id)
+        leaves = []
+        for source in self._adapter.store.lineage_drilldown(item_id, **scope):
+            source_id = int(source.id)
+            if int(source.level) <= 0:
+                if source_id not in seen:
+                    seen.add(source_id)
+                    leaves.append(source)
+                continue
+            leaves.extend(self._lineage_leaves(source_id, scope=scope, _seen=seen))
+        return leaves
+
+    def _served_fact_tips(self, leaves: list) -> list:
+        """(leaf, canonical_value) per current tip of the served fact set.
+
+        The fact set is the query's declared ``target_facts``: one current
+        tip (max claim_version) per claim_key among the gist's level-0
+        lineage leaves in canonical status_value form. Records without a
+        claim_key or without canonical form contribute no fact.
+        """
+        target_facts = set(self._query.get("target_facts") or [])
+        tips = {}
+        for leaf in leaves:
+            meta = getattr(leaf, "meta", None) or {}
+            key = meta.get("claim_key")
+            if target_facts and key not in target_facts:
+                continue
+            value = _canonical_terminal_value(getattr(leaf, "text", None))
+            if value is None:
+                continue
+            try:
+                version = int(meta.get("claim_version") or 0)
+            except (TypeError, ValueError):
+                version = 0
+            group = key if key is not None else f"id:{int(leaf.id)}"
+            current = tips.get(group)
+            if current is None or version > current[0]:
+                tips[group] = (version, leaf, value)
+        return [(leaf, value) for _version, leaf, value in tips.values()]
+
+    def _gist_canonical_assessment(self, gist_id, gist_text: str, *, scope: dict):
+        """(complete, missing): the declared canonical-coverage judgment.
+
+        complete is False when the lineage named by the serving envelope
+        resolves to nothing (coverage unverifiable — declared, never
+        inferred) or when any served-fact tip's canonical terminal statement
+        is absent from the served gist text; ``missing`` carries the
+        uncovered (leaf, value) tips in lineage order.
+        """
+        leaves = self._lineage_leaves(gist_id, scope=scope)
+        if not leaves:
+            return False, []
+        missing = [(leaf, value) for leaf, value in self._served_fact_tips(leaves)
+                   if not _canonically_covered(gist_text, value)]
+        return not missing, missing
+
+    def _highest_relevance_source(self, missing: list, query_text: str):
+        """The missing tip leaf most relevant to the model's query.
+
+        Relevance is cosine similarity under the adapter's own embedder —
+        the same ranking fixture the retrieval path uses. Without a usable
+        embedder (offline doubles), lineage order breaks the tie.
+        """
+        embedder = getattr(self._adapter, "embedder", None)
+        embed = getattr(embedder, "embed", None)
+        if not callable(embed):
+            return missing[0][0]
+        vector = np.asarray(embed(str(query_text or "")), dtype=np.float64)
+        norm = float(np.linalg.norm(vector))
+        best, best_key = None, None
+        for index, (leaf, _value) in enumerate(missing):
+            candidate = np.asarray(getattr(leaf, "embedding", None) or [],
+                                   dtype=np.float64)
+            candidate_norm = float(np.linalg.norm(candidate)) if candidate.size else 0.0
+            score = (float(np.dot(vector, candidate)) / (norm * candidate_norm)
+                     if norm > 0.0 and candidate_norm > 0.0 else 0.0)
+            key = (score, -index)
+            if best_key is None or key > best_key:
+                best, best_key = leaf, key
+        return best
+
+    def _co_serve_lineage_source(self, serving, items: list, *,
+                                 query_text: str, scope: dict):
+        """Annotate ``gist_canonical_complete``; co-serve at most one source.
+
+        Every gist entry of the serving-level report envelope gains the
+        backend-owned sufficiency declaration. When the plan's TOP item is a
+        gist (level > 0) with incomplete canonical coverage, the missing
+        tip's highest-relevance level-0 lineage record is appended to the
+        presentation items as a ``co_served_source`` entry — one dispatch,
+        not a drill round-trip. Gist-complete plans stay gist-only.
+        """
+        if not self._co_serve or type(serving) is not dict:
+            return None
+        entries = serving.get("items") or []
+        if not entries:
+            return None
+        text_by_id = {str(item.get("id")): str(item.get("text") or "")
+                      for item in items}
+        assessments = {}
+        for entry in entries:
+            if entry.get("serving") != "gist":
+                continue
+            gist_id = entry.get("id")
+            complete, missing = self._gist_canonical_assessment(
+                gist_id, text_by_id.get(str(gist_id), ""), scope=scope)
+            entry["gist_canonical_complete"] = complete
+            assessments[gist_id] = (complete, missing)
+        top = entries[0]
+        if top.get("serving") != "gist" or int(top.get("level") or 0) <= 0:
+            return None
+        complete, missing = assessments.get(top.get("id"), (True, []))
+        if complete or not missing:
+            return None
+        source = self._highest_relevance_source(missing, query_text)
+        if source is None:
+            return None
+        summary_chars = self._adapter._context_summary_chars()
+        entry = _item_to_entry(source, summary_chars=summary_chars)
+        entry["co_served_source"] = True
+        entry["co_served_for"] = str(top.get("id"))
+        items.append(entry)
+        return {"gist_id": top.get("id"), "source_id": entry["id"],
+                "reason": "incomplete_canonical_coverage"}
 
     def retrieve_context(self, query, *, top_k, as_of, tenant_id, client_id,
                          session_id, instance_id):
@@ -842,11 +1046,14 @@ class LatticeRetrieveBackend:
                  "session_id": session_id, "instance_id": instance_id}
         primary = self._adapter.retrieve_context(query, top_k=top_k, as_of=as_of, **scope)
         primary_items = list(primary.get("items") or [])
+        co_served = self._co_serve_lineage_source(
+            primary.get("serving"), primary_items, query_text=query, scope=scope)
         self.dispatches.append({
             "via": "primary", "query": query, "requested_top_k": top_k,
             "top_k": top_k,
             "items": [item.get("id") for item in primary_items],
             "serving": primary.get("serving"), "read_split": _read_split(primary.get("cost")),
+            "co_served": co_served,
             **_meter_served_payload(primary_items, self._served_meter),
         })
         merged = list(primary_items)
