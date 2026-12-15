@@ -174,6 +174,19 @@ POLICY_EAGER = "eager"
 POLICY_LAZY = "lazy"
 COMPACTION_POLICIES = (POLICY_EAGER, POLICY_LAZY)
 
+# M14 Track B (charter 2026-12-14): the declared lattice serving-plan
+# versions. ``gist-first-v1`` is the pre-Track-B plan (gist-first with the
+# declared detail_drilldown history/lineage drill) and stays the DEFAULT so
+# M11/M12/M13 sealed-evidence behavior is byte-preserved unless the operator
+# declares otherwise (``--serving-plan``). ``gist-first-v2`` is the thrift
+# plan: canonical-coverage sufficiency metadata (``canonical_coverage`` /
+# ``gist_canonical_complete`` per served gist) plus same-dispatch lineage
+# co-serving on incomplete coverage. The version is declared in the backend
+# identity (and launch.json) so every dispatch is attributable to its plan.
+SERVING_PLAN_V1 = "gist-first-v1"
+SERVING_PLAN_V2 = "gist-first-v2"
+SERVING_PLANS = (SERVING_PLAN_V1, SERVING_PLAN_V2)
+
 # Contract section 7.1: the exact episode-row field set (44 keys).
 RECORD_KEYS = (
     "schema", "workload_id", "workload_set_digest", "query_id", "scenario_id",
@@ -828,13 +841,25 @@ def _meter_served_payload(items, served_meter) -> dict:
 # form), the plan co-serves the missing tip's highest-relevance level-0
 # lineage record IN THE SAME DISPATCH — appended to the presentation as a
 # ``co_served_source`` entry — instead of spending a drill round-trip. At
-# most one co-served source per dispatch; the served-payload metering runs
-# after the append, so co-served bytes are metered automatically.
+# most one co-served source per dispatch, budgeted within the presented
+# top_k maximum: a plan already at the cap drops its lowest-relevance tail
+# items (never the top gist) before the append, and the dispatch record's
+# ``co_served.dropped_ids`` records the composition change. The
+# served-payload metering runs after the append, so co-served bytes are
+# metered automatically.
 #
 # Sufficiency metadata: every served gist entry of the (backend-owned)
 # dml-serving-level-report-v1 envelope gains ``gist_canonical_complete:
-# bool`` so the policy's drill reflex has a declared signal to trust. The
-# frozen schema, the verifier, and the RAG arm are untouched.
+# bool`` plus the declared ``canonical_coverage`` field (which of the gist's
+# lineage facts survived in canonical form: covered/missing fact keys) so
+# the policy's drill reflex has a declared signal to trust. The frozen
+# schema, the verifier, and the RAG arm are untouched.
+#
+# Plan versioning: the behavior above is the declared ``gist-first-v2``
+# serving plan, selected per run (``--serving-plan`` / run_policy_matrix's
+# ``serving_plan``) and declared in the backend identity. ``gist-first-v1``
+# is the default and the pre-Track-B behavior, byte-preserved: no envelope
+# annotation, no co_served dispatch field, no co-serve append.
 # ---------------------------------------------------------------------------
 
 def _canonical_terminal_value(text):
@@ -875,18 +900,22 @@ class LatticeRetrieveBackend:
     are deduplicated by backend record id in primary -> history -> lineage
     order (contract section 5.3).
 
-    M14 Track B: a gist-topped serving plan whose top gist's canonical
-    coverage of the served fact set is incomplete co-serves the missing
-    tip's highest-relevance level-0 lineage source in the SAME dispatch
-    (``co_served_source`` presentation entry, at most one per dispatch) and
-    every served gist entry declares ``gist_canonical_complete`` in the
-    backend-owned serving-level report envelope.
+    M14 Track B: under the declared ``gist-first-v2`` serving plan, a
+    gist-topped serving plan whose top gist's canonical coverage of the
+    served fact set is incomplete co-serves the missing tip's
+    highest-relevance level-0 lineage source in the SAME dispatch
+    (``co_served_source`` presentation entry, at most one per dispatch,
+    budgeted within the presented top_k maximum) and every served gist
+    entry declares ``gist_canonical_complete`` and ``canonical_coverage``
+    in the backend-owned serving-level report envelope. ``gist-first-v1``
+    (``co_serve=False``, the runner default) is the pre-Track-B behavior,
+    byte-preserved; the active plan version is declared in the identity.
     """
 
     production_profile_id = PROFILE_ID
 
     def __init__(self, adapter, query: dict, *, served_meter=None,
-                 co_serve: bool = True) -> None:
+                 co_serve: bool = False) -> None:
         self._adapter = adapter
         self._query = query
         self._served_meter = _normalize_served_meter(served_meter)
@@ -897,6 +926,8 @@ class LatticeRetrieveBackend:
             "embedding_identity": m11.EMBEDDING_IDENTITY,
             "retrieval": "gist_first_with_declared_lineage_drilldown",
             # M14 Track B, declared as a backend property (not schema).
+            "serving_plan": (SERVING_PLAN_V2 if self._co_serve
+                             else SERVING_PLAN_V1),
             "co_serving": ("lineage_source_on_incomplete_canonical_coverage"
                            if self._co_serve else "off"),
             # Serves the full presented schema maximum; no clamp (the lattice
@@ -928,12 +959,14 @@ class LatticeRetrieveBackend:
         return leaves
 
     def _served_fact_tips(self, leaves: list) -> list:
-        """(leaf, canonical_value) per current tip of the served fact set.
+        """(fact_label, leaf, canonical_value) per current served-fact tip.
 
         The fact set is the query's declared ``target_facts``: one current
         tip (max claim_version) per claim_key among the gist's level-0
         lineage leaves in canonical status_value form. Records without a
-        claim_key or without canonical form contribute no fact.
+        claim_key or without canonical form contribute no fact. The fact
+        label is the claim_key (``id:<record id>`` for keyless records) —
+        the declared identity used by the ``canonical_coverage`` field.
         """
         target_facts = set(self._query.get("target_facts") or [])
         tips = {}
@@ -953,23 +986,28 @@ class LatticeRetrieveBackend:
             current = tips.get(group)
             if current is None or version > current[0]:
                 tips[group] = (version, leaf, value)
-        return [(leaf, value) for _version, leaf, value in tips.values()]
+        return [(group, leaf, value)
+                for group, (_version, leaf, value) in tips.items()]
 
     def _gist_canonical_assessment(self, gist_id, gist_text: str, *, scope: dict):
-        """(complete, missing): the declared canonical-coverage judgment.
+        """(complete, missing, covered): the declared canonical-coverage judgment.
 
         complete is False when the lineage named by the serving envelope
         resolves to nothing (coverage unverifiable — declared, never
         inferred) or when any served-fact tip's canonical terminal statement
         is absent from the served gist text; ``missing`` carries the
-        uncovered (leaf, value) tips in lineage order.
+        uncovered (label, leaf, value) tips in lineage order and ``covered``
+        the labels of the tips that survived in canonical form.
         """
         leaves = self._lineage_leaves(gist_id, scope=scope)
         if not leaves:
-            return False, []
-        missing = [(leaf, value) for leaf, value in self._served_fact_tips(leaves)
+            return False, [], []
+        tips = self._served_fact_tips(leaves)
+        missing = [(label, leaf, value) for label, leaf, value in tips
                    if not _canonically_covered(gist_text, value)]
-        return not missing, missing
+        covered = [label for label, _leaf, value in tips
+                   if _canonically_covered(gist_text, value)]
+        return not missing, missing, covered
 
     def _highest_relevance_source(self, missing: list, query_text: str):
         """The missing tip leaf most relevant to the model's query.
@@ -981,11 +1019,11 @@ class LatticeRetrieveBackend:
         embedder = getattr(self._adapter, "embedder", None)
         embed = getattr(embedder, "embed", None)
         if not callable(embed):
-            return missing[0][0]
+            return missing[0][1]
         vector = np.asarray(embed(str(query_text or "")), dtype=np.float64)
         norm = float(np.linalg.norm(vector))
         best, best_key = None, None
-        for index, (leaf, _value) in enumerate(missing):
+        for index, (_label, leaf, _value) in enumerate(missing):
             candidate = np.asarray(getattr(leaf, "embedding", None) or [],
                                    dtype=np.float64)
             candidate_norm = float(np.linalg.norm(candidate)) if candidate.size else 0.0
@@ -997,15 +1035,26 @@ class LatticeRetrieveBackend:
         return best
 
     def _co_serve_lineage_source(self, serving, items: list, *,
-                                 query_text: str, scope: dict):
-        """Annotate ``gist_canonical_complete``; co-serve at most one source.
+                                 query_text: str, scope: dict, top_k):
+        """Declare canonical coverage; co-serve at most one source.
 
         Every gist entry of the serving-level report envelope gains the
-        backend-owned sufficiency declaration. When the plan's TOP item is a
-        gist (level > 0) with incomplete canonical coverage, the missing
-        tip's highest-relevance level-0 lineage record is appended to the
+        backend-owned sufficiency declarations: ``gist_canonical_complete``
+        plus the declared ``canonical_coverage`` field (the covered/missing
+        served-fact labels). When the plan's TOP item is a gist (level > 0)
+        with incomplete canonical coverage, the missing tip's
+        highest-relevance level-0 lineage record is appended to the
         presentation items as a ``co_served_source`` entry — one dispatch,
         not a drill round-trip. Gist-complete plans stay gist-only.
+
+        The append is budgeted within the presented top_k maximum: a plan
+        already at the cap drops its lowest-relevance tail items (the
+        presentation is relevance-ordered; the top gist is never dropped)
+        before the append, and the composition change rides the dispatch
+        record as ``co_served.dropped_ids``. The one edge the budget cannot
+        absorb — a lone top gist against ``top_k == 1`` — co-serves anyway
+        (one item over the cap, declared in the same record): the co-served
+        canonical fact is exactly the thrift win.
         """
         if not self._co_serve or type(serving) is not dict:
             return None
@@ -1019,9 +1068,13 @@ class LatticeRetrieveBackend:
             if entry.get("serving") != "gist":
                 continue
             gist_id = entry.get("id")
-            complete, missing = self._gist_canonical_assessment(
+            complete, missing, covered = self._gist_canonical_assessment(
                 gist_id, text_by_id.get(str(gist_id), ""), scope=scope)
             entry["gist_canonical_complete"] = complete
+            entry["canonical_coverage"] = {
+                "covered": list(covered),
+                "missing": [label for label, _leaf, _value in missing],
+            }
             assessments[gist_id] = (complete, missing)
         top = entries[0]
         if top.get("serving") != "gist" or int(top.get("level") or 0) <= 0:
@@ -1032,13 +1085,29 @@ class LatticeRetrieveBackend:
         source = self._highest_relevance_source(missing, query_text)
         if source is None:
             return None
+        dropped_ids = []
+        if top_k is not None:
+            cap = max(int(top_k), 1)
+            while len(items) >= cap and len(items) > 1:
+                dropped_ids.append(str(items.pop().get("id")))
+            if dropped_ids:
+                dropped_set = set(dropped_ids)
+                entries[:] = [entry for entry in entries
+                              if str(entry.get("id")) not in dropped_set]
+                serving["count"] = len(entries)
+                serving["max_level"] = max(
+                    (int(entry.get("level") or 0) for entry in entries),
+                    default=0)
+                serving["served_gist"] = any(
+                    entry.get("serving") == "gist" for entry in entries)
         summary_chars = self._adapter._context_summary_chars()
         entry = _item_to_entry(source, summary_chars=summary_chars)
         entry["co_served_source"] = True
         entry["co_served_for"] = str(top.get("id"))
         items.append(entry)
         return {"gist_id": top.get("id"), "source_id": entry["id"],
-                "reason": "incomplete_canonical_coverage"}
+                "reason": "incomplete_canonical_coverage",
+                "dropped_ids": dropped_ids}
 
     def retrieve_context(self, query, *, top_k, as_of, tenant_id, client_id,
                          session_id, instance_id):
@@ -1047,15 +1116,19 @@ class LatticeRetrieveBackend:
         primary = self._adapter.retrieve_context(query, top_k=top_k, as_of=as_of, **scope)
         primary_items = list(primary.get("items") or [])
         co_served = self._co_serve_lineage_source(
-            primary.get("serving"), primary_items, query_text=query, scope=scope)
-        self.dispatches.append({
+            primary.get("serving"), primary_items, query_text=query,
+            scope=scope, top_k=top_k)
+        dispatch = {
             "via": "primary", "query": query, "requested_top_k": top_k,
             "top_k": top_k,
             "items": [item.get("id") for item in primary_items],
             "serving": primary.get("serving"), "read_split": _read_split(primary.get("cost")),
-            "co_served": co_served,
             **_meter_served_payload(primary_items, self._served_meter),
-        })
+        }
+        if self._co_serve:
+            # gist-first-v1 is byte-preserved: no co_served dispatch field.
+            dispatch["co_served"] = co_served
+        self.dispatches.append(dispatch)
         merged = list(primary_items)
         seen = {item.get("id") for item in merged}
         if self._query["class"] == "detail_drilldown":
@@ -1431,7 +1504,8 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
                       rag_store_factory=None, episode_sink=None,
                       limits: EpisodeLimits | None = None,
                       served_token_meter=None,
-                      compaction_policy: str = POLICY_EAGER) -> dict:
+                      compaction_policy: str = POLICY_EAGER,
+                      serving_plan: str = SERVING_PLAN_V1) -> dict:
     """Execute both arms over identical event bytes; the full paired matrix.
 
     Construction/execution order per contract section 5.1: lattice adapter +
@@ -1453,6 +1527,15 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
     replay and the query phase — runs the ``idle_batch_window`` maintenance
     routine so every cold arc holds a gist before its queries run (the
     ordering invariant, probed and recorded under ``compaction``).
+
+    ``serving_plan`` (M14 Track B) is the lattice arm's declared serving
+    plan. ``gist-first-v1`` (default) is the pre-Track-B behavior,
+    byte-preserved for sealed-evidence reproducibility: no envelope
+    annotation, no ``co_served`` dispatch field, no co-serve append.
+    ``gist-first-v2`` is the thrift plan: canonical-coverage sufficiency
+    metadata per served gist plus same-dispatch lineage co-serving on
+    incomplete coverage. The active version is declared in the backend
+    identity of every lattice row.
     """
     lifecycle_reader = lifecycle_reader or _default_lifecycle_reader
     zero_lifecycle = zero_lifecycle or _default_zero_lifecycle
@@ -1466,6 +1549,8 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
         served_meter = consumer_served_token_meter(consumer)
     if compaction_policy not in COMPACTION_POLICIES:
         raise RunnerError(f"compaction policy admits only {COMPACTION_POLICIES!r}")
+    if serving_plan not in SERVING_PLANS:
+        raise RunnerError(f"serving plan admits only {SERVING_PLANS!r}")
 
     # Fail-closed consistency: the supplied battery/events must match the
     # manifest and the sealed event bytes exactly (structural validation; the
@@ -1534,8 +1619,9 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
             for query in queries:
                 for arm in ARMS:
                     if arm == ARM_LATTICE:
-                        backend = LatticeRetrieveBackend(lattice, query,
-                                                         served_meter=served_meter)
+                        backend = LatticeRetrieveBackend(
+                            lattice, query, served_meter=served_meter,
+                            co_serve=serving_plan == SERVING_PLAN_V2)
                         observations = lattice_inventory
                         identity_for_row = summarizer_identity
                         ingestion = dict(lattice_ingest)
@@ -1588,6 +1674,7 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
         "economics": economics,
         "aging": aging,
         "compaction": compaction,
+        "serving_plan": serving_plan,
         "lattice_ingest": lattice_ingest,
         "rag_ingest": rag_ingest,
         "summarizer_identity": summarizer_identity,
@@ -2100,6 +2187,12 @@ def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
                         help="lattice compaction policy: eager (default, historical "
                              "behavior) or lazy (M14 Track A: verbatim ingest, "
                              "threshold-crossing + idle-batch compaction)")
+    parser.add_argument("--serving-plan", default=SERVING_PLAN_V1,
+                        help="lattice serving plan: gist-first-v1 (default, the "
+                             "pre-Track-B plan — sealed-evidence reproducible) or "
+                             "gist-first-v2 (M14 Track B thrift: canonical-coverage "
+                             "sufficiency metadata + same-dispatch lineage "
+                             "co-serving on incomplete coverage)")
     args = parser.parse_args(argv)
 
     try:
@@ -2109,6 +2202,7 @@ def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
         _closed_value("--max-steps", args.max_steps, (MAX_STEPS,))
         _closed_value("--output-tokens", args.output_tokens, (OUTPUT_TOKENS,))
         _closed_value("--compaction-policy", args.compaction_policy, COMPACTION_POLICIES)
+        _closed_value("--serving-plan", args.serving_plan, SERVING_PLANS)
         checkpoint_identity = None
         if args.development_checkpoint:
             checkpoint_identity = _load_checkpoint_identity(args.development_checkpoint)
@@ -2116,6 +2210,7 @@ def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
         if args.dry_run:
             report = dry_run(Path(args.workload), decisive=decisive)
             report["policy"]["compaction_policy"] = args.compaction_policy
+            report["policy"]["serving_plan"] = args.serving_plan
             if checkpoint_identity is not None:
                 report["checkpoint_identity"] = checkpoint_identity
             print(json.dumps(report, indent=1, sort_keys=True))
@@ -2162,6 +2257,7 @@ def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
             "checkpoint_identity": checkpoint_identity,
             "summarizer_identity": deepcopy(getattr(summarizer_obj, "identity", None)),
             "compaction_policy": args.compaction_policy,
+            "serving_plan": args.serving_plan,
             "workload": str(args.workload),
         }
         if launch["repo_commit"] == "unknown":
@@ -2211,7 +2307,8 @@ def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
                 zero_lifecycle=zero_lifecycle, lifecycle_delta=lifecycle_delta,
                 lattice_adapter_factory=lattice_adapter_factory,
                 rag_store_factory=rag_store_factory, episode_sink=sink,
-                compaction_policy=args.compaction_policy)
+                compaction_policy=args.compaction_policy,
+                serving_plan=args.serving_plan)
         except Exception as exc:  # noqa: BLE001 — a stop leaves a partial failed attempt
             stream.close()
             _write_json(out_dir / "attempt.json", {

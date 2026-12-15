@@ -559,7 +559,8 @@ def fixed_clock():
     return 0.0
 
 
-def run_mini(workload_dir, tmp_path, *, consumer=None, summarizer=None, name="state"):
+def run_mini(workload_dir, tmp_path, *, consumer=None, summarizer=None, name="state",
+             serving_plan=runner.SERVING_PLAN_V1):
     events, queries, manifest, event_bytes = runner.load_workload(workload_dir)
     consumer = consumer or Qwen3MatrixConsumer(scripted_actions(queries))
     summarizer = summarizer or ScriptedSummarizer()
@@ -567,7 +568,7 @@ def run_mini(workload_dir, tmp_path, *, consumer=None, summarizer=None, name="st
         events, queries, manifest, event_bytes=event_bytes, consumer=consumer,
         state_dir=tmp_path / name, summarizer=summarizer, clock=fixed_clock,
         lifecycle_reader=ledger_reader, zero_lifecycle=zero_ledger,
-        lifecycle_delta=ledger_delta)
+        lifecycle_delta=ledger_delta, serving_plan=serving_plan)
 
 
 @pytest.fixture()
@@ -1638,6 +1639,9 @@ def test_co_serve_skipped_when_gist_canonical_coverage_complete():
     assert dispatch["items"] == ["42"]
     entry = dispatch["serving"]["items"][0]
     assert entry["gist_canonical_complete"] is True
+    # The declared coverage field: every served-fact tip survived canonically.
+    assert entry["canonical_coverage"] == {
+        "covered": [THRIFT_FACT], "missing": []}
     # Metering covers exactly the gist-only payload.
     assert dispatch["served_tokens"] == len(gist_text.split())
     assert dispatch["served_payload_sha256"] == hashlib.sha256(
@@ -1664,9 +1668,12 @@ def test_co_serve_fires_on_incomplete_coverage_and_is_metered():
     dispatch = backend.dispatches[0]
     assert dispatch["co_served"] == {
         "gist_id": 42, "source_id": "13",
-        "reason": "incomplete_canonical_coverage"}
+        "reason": "incomplete_canonical_coverage",
+        "dropped_ids": []}  # under the top_k cap: nothing dropped
     entry = dispatch["serving"]["items"][0]
     assert entry["gist_canonical_complete"] is False
+    assert entry["canonical_coverage"] == {
+        "covered": [], "missing": [THRIFT_FACT]}
     # Metering includes the co-served payload bytes in the same dispatch.
     payload = runner.SERVED_PAYLOAD_JOINER.join([gist_text, tip_text])
     assert dispatch["served_tokens"] == len(payload.split())
@@ -1757,20 +1764,26 @@ def test_co_serve_only_for_gist_topped_plans_and_cap_one():
 
 
 def test_co_serve_declared_off_disables_annotation_and_append():
-    """The before/after seam: co_serve=False is the pre-Track-B behavior,
-    declared in the backend identity."""
+    """The before/after seam: gist-first-v1 (co_serve=False, the runner
+    default) is the pre-Track-B behavior, byte-preserved — no envelope
+    annotation, no co_served dispatch field, no co-serve append — and the
+    active plan is declared in the backend identity."""
     leaves = [_thrift_leaf(13, "construction", version=3)]
     adapter = _gist_topped_adapter("Structure lost entirely.", leaves=leaves)
     backend = _thrift_backend(adapter, co_serve=False)
     report = _thrift_retrieve(backend)
     assert backend.identity["co_serving"] == "off"
+    assert backend.identity["serving_plan"] == runner.SERVING_PLAN_V1
     assert [item["id"] for item in report["items"]] == ["42"]
     dispatch = backend.dispatches[0]
-    assert dispatch["co_served"] is None
-    assert "gist_canonical_complete" not in dispatch["serving"]["items"][0]
+    assert "co_served" not in dispatch
+    entry = dispatch["serving"]["items"][0]
+    assert "gist_canonical_complete" not in entry
+    assert "canonical_coverage" not in entry
     on = _thrift_backend(adapter)
     assert on.identity["co_serving"] == \
         "lineage_source_on_incomplete_canonical_coverage"
+    assert on.identity["serving_plan"] == runner.SERVING_PLAN_V2
 
 
 def test_canonical_assessment_edge_shapes():
@@ -1783,16 +1796,18 @@ def test_canonical_assessment_edge_shapes():
         "The recipe runs were mixed.", leaves=[procedural]))
     _thrift_retrieve(backend)
     # No canonical-form fact in the lineage: nothing canonical is owed.
-    assert backend.dispatches[0]["serving"]["items"][0][
-        "gist_canonical_complete"] is True
+    procedural_entry = backend.dispatches[0]["serving"]["items"][0]
+    assert procedural_entry["gist_canonical_complete"] is True
+    assert procedural_entry["canonical_coverage"] == {"covered": [], "missing": []}
     assert backend.dispatches[0]["co_served"] is None
 
     orphan = _thrift_backend(_gist_topped_adapter("Anything.", leaves=[]))
     _thrift_retrieve(orphan)
     # The envelope names a gist whose lineage resolves to nothing: coverage
     # is unverifiable and declared incomplete — with nothing to co-serve.
-    assert orphan.dispatches[0]["serving"]["items"][0][
-        "gist_canonical_complete"] is False
+    orphan_entry = orphan.dispatches[0]["serving"]["items"][0]
+    assert orphan_entry["gist_canonical_complete"] is False
+    assert orphan_entry["canonical_coverage"] == {"covered": [], "missing": []}
     assert orphan.dispatches[0]["co_served"] is None
 
 
@@ -1801,7 +1816,9 @@ def test_drill_shaped_scenario_dispatch_count_reduction():
     drill (a second retrieve round-trip) iff the served payload lacks the
     fact's canonical terminal statement. Pre-Track-B the incomplete gist
     forces the drill; with co-serving the fact arrives in the FIRST
-    dispatch. Dispatch count: 2 -> 1."""
+    dispatch. Dispatch count: 2 -> 1, and the served-payload token total
+    drops against the drill round-trip on equivalent content (the drill
+    pattern re-serves the same plan bytes in the second dispatch)."""
     leaves = [_thrift_leaf(11, "planning", version=1),
               _thrift_leaf(13, "construction", version=3)]
     gist_text = ("The current phase of hotline project 0 was recently "
@@ -1817,12 +1834,21 @@ def test_drill_shaped_scenario_dispatch_count_reduction():
         if not runner._canonically_covered(served, value):
             # The unforced drill round-trip (the m13 clause-2 fan-out).
             report = _thrift_retrieve(backend, question="phase drill-down")
-        return len(backend.dispatches), report
+        served_tokens = sum(dispatch["served_tokens"]
+                            for dispatch in backend.dispatches)
+        return len(backend.dispatches), served_tokens, report
 
-    before, _ = drill_shaped_policy_dispatches(co_serve=False)
-    after, report = drill_shaped_policy_dispatches(co_serve=True)
+    before, before_tokens, _ = drill_shaped_policy_dispatches(co_serve=False)
+    after, after_tokens, report = drill_shaped_policy_dispatches(co_serve=True)
     assert before == 2
     assert after == 1
+    # The thrift win is not just dispatch count: the total metered served
+    # payload drops (one co-served tip record beats a whole second dispatch
+    # re-serving the plan).
+    assert after_tokens < before_tokens
+    assert before_tokens == 2 * len(gist_text.split())
+    assert after_tokens == len(
+        runner.SERVED_PAYLOAD_JOINER.join([gist_text, leaves[1].text]).split())
     # The single dispatch carries the canonical fact (the co-served tip).
     served = runner.SERVED_PAYLOAD_JOINER.join(
         item["text"] for item in report["items"])
@@ -1850,28 +1876,122 @@ def test_canonical_form_helpers():
 
 
 def test_gist_canonical_complete_in_matrix_envelope(mini_workload, tmp_path):
-    """Matrix level: every served gist entry of every lattice row's
-    serving-level report envelope declares gist_canonical_complete (bool);
-    record entries are never annotated; any co-served source rides the SAME
-    dispatch record (items + metered payload), never a new dispatch."""
-    matrix = run_mini(mini_workload, tmp_path)
+    """Matrix level, gist-first-v2: every served gist entry of every lattice
+    row's serving-level report envelope declares gist_canonical_complete
+    (bool) plus the canonical_coverage field ({covered, missing} label
+    lists); record entries are never annotated; any co-served source rides
+    the SAME dispatch record (items + metered payload), never a new
+    dispatch; and the matrix declares its serving plan."""
+    matrix = run_mini(mini_workload, tmp_path,
+                      serving_plan=runner.SERVING_PLAN_V2)
+    assert matrix["serving_plan"] == runner.SERVING_PLAN_V2
     checked = 0
     for row in matrix["rows"]:
         if row["arm"] != "lattice" or not row["serving"]:
             continue
+        assert row["backend"]["serving_plan"] == runner.SERVING_PLAN_V2
         for entry in row["serving"]["items"]:
             if entry["serving"] == "gist":
                 assert type(entry["gist_canonical_complete"]) is bool
+                coverage = entry["canonical_coverage"]
+                assert type(coverage["covered"]) is list
+                assert type(coverage["missing"]) is list
                 checked += 1
             else:
                 assert "gist_canonical_complete" not in entry
+                assert "canonical_coverage" not in entry
         for dispatch in row["retrievals"]:
+            if dispatch["via"] != "primary":
+                continue
+            assert "co_served" in dispatch  # v2 declares the field
             co_served = dispatch.get("co_served")
             if co_served is None:
                 continue
             assert dispatch["via"] == "primary"  # one dispatch, not a drill
             assert co_served["reason"] == "incomplete_canonical_coverage"
             assert co_served["source_id"] in dispatch["items"]
+            assert type(co_served["dropped_ids"]) is list
             # The co-served payload is inside the metered served bytes.
             assert dispatch["served_tokens"] > 0
     assert checked > 0
+
+
+def test_serving_plan_v1_default_is_byte_preserved(mini_workload, tmp_path):
+    """Sealed-evidence reproducibility: the DEFAULT matrix serving plan is
+    gist-first-v1 — no envelope annotation, no co_served dispatch field, no
+    co-serve append, anywhere in the lattice rows (the pre-Track-B byte
+    shape), with the plan version declared in the backend identity. The
+    plan name is a closed value set."""
+    matrix = run_mini(mini_workload, tmp_path)  # default plan
+    assert matrix["serving_plan"] == runner.SERVING_PLAN_V1
+    gist_checked = 0
+    for row in matrix["rows"]:
+        if row["arm"] != "lattice":
+            continue
+        assert row["backend"]["serving_plan"] == runner.SERVING_PLAN_V1
+        assert row["backend"]["co_serving"] == "off"
+        for entry in (row["serving"] or {}).get("items") or []:
+            assert "gist_canonical_complete" not in entry
+            assert "canonical_coverage" not in entry
+            gist_checked += entry["serving"] == "gist"
+        for dispatch in row["retrievals"]:
+            assert "co_served" not in dispatch
+    assert gist_checked > 0
+
+    # Rag rows never carry a lattice serving plan.
+    for row in matrix["rows"]:
+        if row["arm"] == "rag":
+            assert "serving_plan" not in row["backend"]
+
+    events, queries, manifest, event_bytes = runner.load_workload(mini_workload)
+    with pytest.raises(runner.RunnerError, match="serving plan"):
+        runner.run_policy_matrix(
+            events, queries, manifest, event_bytes=event_bytes,
+            consumer=Qwen3MatrixConsumer(scripted_actions(queries)),
+            state_dir=tmp_path / "bad", summarizer=ScriptedSummarizer(),
+            clock=fixed_clock, lifecycle_reader=ledger_reader,
+            zero_lifecycle=zero_ledger, lifecycle_delta=ledger_delta,
+            serving_plan="gist-first-v9")
+
+
+def test_co_serve_budgeted_within_top_k_drops_tail():
+    """The co-serve append is budgeted within the presented top_k maximum:
+    a plan already AT the cap drops its lowest-relevance tail items (never
+    the top gist) to make room for the co-served source, and the dispatch
+    record's co_served.dropped_ids records the composition change."""
+    leaves = [_thrift_leaf(13, "construction", version=3)]
+    gist_text = "Structure lost entirely."
+    items = [{"id": "42", "text": gist_text},
+             {"id": "77", "text": "A lower-relevance record, tail of the plan."},
+             {"id": "78", "text": "The lowest-relevance tail record."}]
+    serving_items = [
+        {"id": 42, "level": 2, "serving": "gist", "source_ids": [13]},
+        {"id": 77, "level": 0, "serving": "record", "source_ids": []},
+        {"id": 78, "level": 0, "serving": "record", "source_ids": []}]
+    adapter = _ThriftAdapter(items, serving_items, {42: leaves})
+    backend = _thrift_backend(adapter)
+    # top_k == plan size: the append would exceed the presented maximum.
+    report = backend.retrieve_context("What is the current project phase?",
+                                      top_k=3, as_of=0.0, **THRIFT_SCOPE)
+    served_ids = [item["id"] for item in report["items"]]
+    assert served_ids == ["42", "77", "13"]  # tail 78 dropped, tip co-served
+    assert report["items"][0]["id"] == "42"  # the top gist is never dropped
+    assert report["items"][-1]["co_served_source"] is True
+    dispatch = backend.dispatches[0]
+    assert dispatch["co_served"]["dropped_ids"] == ["78"]
+    assert len(dispatch["items"]) == 3  # budgeted within the top_k cap
+    # The envelope reflects the served composition (78's entry removed).
+    envelope = dispatch["serving"]
+    assert [entry["id"] for entry in envelope["items"]] == [42, 77]
+    assert envelope["count"] == 2
+    assert envelope["served_gist"] is True
+
+    # Room under the cap: nothing is dropped.
+    adapter2 = _ThriftAdapter(
+        [dict(item) for item in items],
+        [dict(entry) for entry in serving_items], {42: leaves})
+    backend2 = _thrift_backend(adapter2)
+    report2 = backend2.retrieve_context("What is the current project phase?",
+                                        top_k=10, as_of=0.0, **THRIFT_SCOPE)
+    assert [item["id"] for item in report2["items"]] == ["42", "77", "78", "13"]
+    assert backend2.dispatches[0]["co_served"]["dropped_ids"] == []
