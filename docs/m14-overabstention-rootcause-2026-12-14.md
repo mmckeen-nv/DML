@@ -83,6 +83,15 @@ A counterfactual policy replay cannot be run from sealed evidence (only request 
 
 **Byte-identity:** the RAG answer records are byte-identical to (i) the lattice's rank-1 served gists 1487/1431, and (ii) the lattice's own lineage-archived source records 599/543 (lattice sqlite verified). Same ingestion bytes, both arms — the lattice held everything the flood held, and served it.
 
+## Q5 — near-misses: other current_state episodes that almost abstained
+
+Scanned all 42 lattice-arm current_state episodes in the sealed `episodes.jsonl` for near-abstention signals. **Behavioral near-misses: 0.** The sealed rows show no gradation at all:
+
+- Every one of the 42 episodes — valid and abstaining alike — has the identical action shape: exactly one `retrieve` dispatch, one `final`, 2 `model_calls`, no reasoning fields persisted (answer object is `{"claims": [...]}` only), no hedging language anywhere in any answer.
+- Wall times are uniform: 5.7–6.0 s for 39 of 40 valid episodes (cs_000 9.4 s, cold start); the two abstentions are if anything *faster* (4.9 s, 5.1 s) — the policy did not deliberate longer before abstaining; it decided immediately and cheaply. No re-query, no drilldown, no second pass in any episode.
+
+**Structural near-miss: 1 — cs_032**, the direct control already cited above. Same question template, same truth value `ledger-bound`, same 4-item gist payload shape, cited-gist fidelity 1.0e-33 sitting *between* cs_027's 1.7e-30 and cs_041's 1.4e-34 — and the policy cited it. cs_032 is the episode where the same judgment that failed twice succeeded on an indistinguishable input. That is the sharpest statement the sealed evidence supports about the defect's boundary: it is stochastic/adjacent-to-the-decision-boundary inside the policy, not correlated with any persisted serving, presentation, fidelity, or timing feature.
+
 ## Recommendation
 
 1. **Verdict: policy limitation, honestly recorded.** The two over-abstentions are policy errors made with complete, canonical, rank-1, byte-verified evidence. No serving-plan, presentation-shape, ordering, or co-serving change indicated by the evidence addresses them. Policy-side correction (the v5 judgment boundary on these inputs) re-opens only under a new charter, per the M14 charter's terms.
