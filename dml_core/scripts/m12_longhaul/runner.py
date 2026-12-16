@@ -17,7 +17,8 @@ Every query is an independent transport-native episode through
 (retrieve-only allowlist, execution protocol v2, declared presentation cap 8,
 ``EpisodeLimits(max_steps=6, output_tokens=128)``), with the frozen verifier
 (``control.control_verifier`` bound only to ``query["truth"]``) and prompt
-amendment ``no-phantom-citation-v4``. One shared admitted consumer serves the
+amendment ``no-phantom-citation-v5`` (ratified for the longhaul5 gate by M14
+charter amendment 1; floors byte-identical to v4, 6/6). One shared admitted consumer serves the
 whole 240-episode matrix; there is no subset, resume, retry, extra arm, or
 extra seed.
 
@@ -126,7 +127,7 @@ DECISIVE_QUERY_COUNT = sum(DECISIVE_QUERY_COUNTS.values())
 
 # Frozen policy surface (charter section 2.2 / contract section 6).
 CONSUMER_PROFILE = QWEN3_SFT_V1_CONSUMER_PROFILE
-PROMPT_AMENDMENT = "no-phantom-citation-v4"
+PROMPT_AMENDMENT = "no-phantom-citation-v5"
 SAMPLING_SEED = 0
 MAX_STEPS = 6
 OUTPUT_TOKENS = 128
