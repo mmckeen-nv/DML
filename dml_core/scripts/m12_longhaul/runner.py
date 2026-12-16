@@ -534,7 +534,8 @@ def validate_manifest(manifest: dict, *, event_bytes: bytes, query_bytes: bytes,
 
 #: Decisive identity pins per declared workload variant.  longhaul3 is the M12
 #: gate set; longhaul4 is the M13 gate set (docs/m13-charter-2026-12-12.md);
-#: longhaul5 is the M14 gate set (docs/m14-charter-2026-12-14.md).
+#: longhaul5 is the M14 gate set (docs/m14-charter-2026-12-14.md); longhaul6 is
+#: the M15 gate set (docs/m15-charter-2026-12-16.md).
 #: The magnitude pins (event range, class mix, probe floor) are shared.
 DECISIVE_VARIANT_PINS = {
     "longhaul3": {"seed": 20261206, "namespace_prefix": "longhaul3_",
@@ -543,6 +544,8 @@ DECISIVE_VARIANT_PINS = {
                   "generator": "m13-longhaul4-v1"},
     "longhaul5": {"seed": 20261214, "namespace_prefix": "longhaul5_",
                   "generator": "m14-longhaul5-v1"},
+    "longhaul6": {"seed": 20261216, "namespace_prefix": "longhaul6_",
+                  "generator": "m15-longhaul6-v1"},
 }
 
 
