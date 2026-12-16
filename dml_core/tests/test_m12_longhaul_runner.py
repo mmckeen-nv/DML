@@ -1586,7 +1586,9 @@ class _ThriftAdapter:
             self.embedder = embedder
         self.store = SimpleNamespace(
             lineage_drilldown=lambda item_id, **scope:
-            list(self._lineage.get(int(item_id), [])))
+            list(self._lineage.get(int(item_id), [])),
+            # M15 Track B: the access journal receipt seam (no-op double).
+            record_dispatch_access=lambda item_ids, *, via: 0)
 
     def _context_summary_chars(self):
         return 10_000

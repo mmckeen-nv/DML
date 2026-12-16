@@ -46,6 +46,23 @@ TRIGGER_AGING_THRESHOLD = "aging_threshold"
 TRIGGER_IDLE_BATCH = "idle_batch"
 COMPACTION_TRIGGERS = (TRIGGER_INGEST, TRIGGER_AGING_THRESHOLD, TRIGGER_IDLE_BATCH)
 
+# M15 Track B (charter 2026-12-16): access-gated compaction. Under the lazy
+# policy a deployment may declare gating: a cold node's compaction is
+# authorized only by observed reads — receipted retrieval dispatches that
+# served it (verbatim record or gist), co-served it as a lineage source, or
+# lineage-drilled it — plus the lineage sources of any accessed gist. A
+# never-accessed cold node stays verbatim and serves its verbatim record
+# (the cached_summary text fallback; correctness-safe — the verbatim record
+# is an information superset of its gist). Gating reflects a real
+# deployment: reads drive compaction. Decay derives candidacy, never
+# authorization; the access journal below is the only authorization input,
+# and it is fed exclusively by receipted dispatch records — never
+# heuristics.
+ACCESS_VIA_SERVED = "served"
+ACCESS_VIA_CO_SERVED = "co_served"
+ACCESS_VIA_LINEAGE_DRILL = "lineage_drilldown"
+ACCESS_VIAS = (ACCESS_VIA_SERVED, ACCESS_VIA_CO_SERVED, ACCESS_VIA_LINEAGE_DRILL)
+
 
 def _merge_disabled(meta: Dict) -> bool:
     return (
@@ -182,6 +199,17 @@ class MemoryStore:
         self._aging_thread: Optional[threading.Thread] = None
         self._aging_callback = aging_callback
         self._compaction_log: List[Dict] = []
+        # M15 Track B: the receipted access journal and its lineage-closed
+        # set — the only authorization input to access-gated compaction.
+        self._access_log: List[Dict] = []
+        self._accessed_ids: set = set()
+        self._access_gated = False
+        # The most recent abstraction pass's gate outcome (gated = cold,
+        # uncompacted, candidacy confirmed by decay, but no receipted read
+        # access — skipped and left verbatim). Ungated passes report an
+        # empty gated set.
+        self._last_gate_outcome: Dict = {
+            "trigger": None, "compacted_ids": [], "gated_ids": []}
         self.compaction_policy = compaction_policy  # the setter is the fail-closed check
         if start_aging_loop:
             self.start_aging()
@@ -196,6 +224,22 @@ class MemoryStore:
         if value not in COMPACTION_POLICIES:
             raise ValueError(f"compaction policy must be one of {COMPACTION_POLICIES!r}")
         self._compaction_policy = value
+
+    @property
+    def access_gated_compaction(self) -> bool:
+        """Whether lazy compaction is gated on receipted read access (M15 Track B)."""
+        return self._access_gated
+
+    @access_gated_compaction.setter
+    def access_gated_compaction(self, value: bool) -> None:
+        value = bool(value)
+        if value and self._compaction_policy != COMPACTION_POLICY_LAZY:
+            # Gating is a lazy-scheduler property: eager's write-path and
+            # ladder compaction semantics are byte-frozen historical
+            # behavior and admit no access condition.
+            raise ValueError(
+                "access-gated compaction requires the lazy compaction policy")
+        self._access_gated = value
 
     def start_aging(self) -> None:
         if not (self._aging_thread and self._aging_thread.is_alive()):
@@ -643,6 +687,13 @@ class MemoryStore:
         the first query runs. Returns the compacted source ids; a replay at
         the same ``now`` compacts nothing (the decay/abstraction idempotence
         markers still bind).
+
+        M15 Track B: under declared access gating the window compacts only
+        the cold nodes authorized by receipted read access; never-accessed
+        cold nodes stay verbatim (they serve their verbatim record) and are
+        declared in the pass's gate outcome (``compaction_gate_outcome``).
+        The restated ordering invariant: every cold arc holds a gist OR its
+        verbatim record before its queries run.
         """
 
         now = time.time() if now is None else now
@@ -1055,6 +1106,7 @@ class MemoryStore:
         gists: Dict[int, MemoryItem] = {}
         archived: Dict[int, MemoryItem] = {}
         compacted: List[int] = []
+        gated: List[int] = []
         for item in list(self._items):
             meta = item.meta if item.meta is not None else {}
             item.meta = meta
@@ -1068,6 +1120,15 @@ class MemoryStore:
                     and meta.get("abstracted_from") is not None):
                 # Lazy: this node already compacted at its crossing; later
                 # passes and idle windows never re-compact the gist.
+                continue
+            if (self._compaction_policy == COMPACTION_POLICY_LAZY
+                    and self._access_gated
+                    and item.id not in self._accessed_ids):
+                # M15 Track B: decay derives candidacy, never authorization.
+                # A cold node with no receipted read access stays verbatim —
+                # it serves its verbatim record (correctness-safe) and is
+                # reconsidered at every later pass or idle window.
+                gated.append(item.id)
                 continue
             summary_text = self._generate_summary(item.text, max_len=256,
                                                   trigger=trigger, item_id=item.id)
@@ -1106,6 +1167,11 @@ class MemoryStore:
             gists[item.id] = gist
             archived[item.id] = copy.deepcopy(item)
             compacted.append(item.id)
+        self._last_gate_outcome = {
+            "trigger": trigger,
+            "compacted_ids": [int(value) for value in compacted],
+            "gated_ids": [int(value) for value in gated],
+        }
         if not gists:
             return compacted
         # Replace each abstracted source in the active projection with its
@@ -1289,6 +1355,86 @@ class MemoryStore:
                                   sum(entry["output_tokens"] for entry in entries)),
             }
         return {"calls": len(log), "triggers": triggers}
+
+    # ------------------------------------------------------------------
+    # M15 Track B: the receipted access journal (access-gated compaction).
+    # ------------------------------------------------------------------
+    def _node_by_id(self, node_id: int) -> Optional[MemoryItem]:
+        """Resolve a node id across the active projection and lineage archive."""
+        for item in self._items:
+            if item.id == node_id:
+                return item
+        return self._lineage.get(node_id)
+
+    def record_dispatch_access(self, item_ids: Iterable[int], *, via: str) -> int:
+        """Receipt one retrieval dispatch's accessed set into the access journal.
+
+        ``item_ids`` are the node ids a dispatch actually served (verbatim
+        record or gist), co-served as a lineage source, or lineage-drilled;
+        ``via`` names the receipted access kind (``ACCESS_VIAS``). The access
+        set closes over lineage: every source of an accessed gist counts as
+        accessed — a served gist authorizes the compaction of the sources it
+        stands for. This journal is the ONLY authorization input to
+        access-gated compaction; it is fed by receipted dispatch records,
+        never heuristics. Fail-closed: an undeclared ``via``, a
+        non-integer id, or an id no node carries raises. Returns the number
+        of newly accessed node ids (the journal itself is idempotent — a
+        re-served node adds nothing).
+        """
+        if via not in ACCESS_VIAS:
+            raise ValueError(f"access via must be one of {ACCESS_VIAS!r}")
+        with self._lock:
+            added = 0
+            for raw in item_ids:
+                if not self._is_int_like(raw):
+                    raise ValueError(f"access receipt id is not an integer: {raw!r}")
+                node_id = int(raw)
+                node = self._node_by_id(node_id)
+                if node is None:
+                    raise ValueError(f"access receipt names an unknown node: {node_id}")
+                self._access_log.append({"item_id": node_id, "via": via})
+                stack = [node]
+                while stack:
+                    current = stack.pop()
+                    if current.id in self._accessed_ids:
+                        continue
+                    self._accessed_ids.add(current.id)
+                    added += 1
+                    for source_id in (current.summary_of or []):
+                        if not self._is_int_like(source_id):
+                            continue
+                        source_id = int(source_id)
+                        if source_id == current.id:
+                            continue
+                        source = self._node_by_id(source_id)
+                        if source is not None:
+                            stack.append(source)
+                        else:
+                            # An evicted/truncated lineage member still counts
+                            # as accessed by id; there is nothing to recurse.
+                            self._accessed_ids.add(source_id)
+            return added
+
+    def accessed_node_ids(self) -> frozenset:
+        """The lineage-closed set of receipted accessed node ids (M15 Track B)."""
+        with self._lock:
+            return frozenset(self._accessed_ids)
+
+    def access_dispatch_log(self) -> List[Dict]:
+        """A detached copy of the receipted per-dispatch access journal."""
+        with self._lock:
+            return copy.deepcopy(self._access_log)
+
+    def compaction_gate_outcome(self) -> Dict:
+        """The most recent abstraction pass's gate outcome (M15 Track B).
+
+        ``compacted_ids`` are the sources the pass compacted; ``gated_ids``
+        are the cold uncompacted nodes the pass SKIPPED because no receipted
+        read access authorized their compaction (empty when gating is not
+        declared). An idle-batch window's report declares both counts.
+        """
+        with self._lock:
+            return copy.deepcopy(self._last_gate_outcome)
 
     def _generate_summary(self, text: str, *, max_len: int,
                           trigger: str = TRIGGER_AGING_THRESHOLD,
@@ -1519,6 +1665,11 @@ class MemoryStore:
                 sources.append(source)
                 if len(sources) >= limit:
                     break
+            if sources:
+                # M15 Track B: a lineage drill is a receipted read of this
+                # node's derivation — the drilled node and (via closure) its
+                # sources count as accessed for access-gated compaction.
+                self.record_dispatch_access([node.id], via=ACCESS_VIA_LINEAGE_DRILL)
             return sources
 
     def update_node(self, item_id: int, *, summary: str, embedding: np.ndarray) -> None:
