@@ -20,13 +20,16 @@ from typing import Callable, Mapping, TypeGuard
 from urllib import parse as url_parse
 from urllib import request as http
 
-from ..summarizer import Summarizer
+from ..summarizer import ExtractiveFirstSummarizer, Summarizer
 
 
 IDENTITY_SCHEMA = "dml.m12.summarizer-identity.v1"
 STATION_CONFIG_SCHEMA = "dml.m12.summarizer-station-config.v1"
 STATION_TRANSPORT = "station-json-http-v1"
 LEDGER_SCHEMA = "dml.m12.lifecycle-cost-ledger.v1"
+# M15 Track A: the usage provenance recorded for a zero-token extractive
+# compaction (a true zero — no model dispatch — never a consumer report).
+USAGE_SOURCE_DETERMINISTIC_EXTRACTIVE = "deterministic-extractive"
 _BUCKETS = ("write", "maintenance")
 _COUNTERS = (
     "summarizer_calls",
@@ -253,6 +256,23 @@ def build_summarizer(config_path: str | Path) -> ConsumerReportedSummarizer:
         "identity": identity,
     }
     return ConsumerReportedSummarizer(_StationTransport(normalized), identity=identity)
+
+
+def build_extractive_first_summarizer(config_path: str | Path) -> ExtractiveFirstSummarizer:
+    """M15 Track A: the declared compaction stack — extractive tier first.
+
+    The station-backed consumer-reported summarizer (the v3 template) becomes
+    the ESCALATION tier, invoked only for sources the deterministic extractor
+    declines; everything else compacts with zero model calls and is metered
+    as the true zero (tokens 0, usage source ``deterministic-extractive``) —
+    no station round-trip, no fabricated usage row. The returned summarizer's
+    ``identity`` carries the station identity verbatim plus the ``compactor``
+    block recording the tier and the escalation template sha256.
+
+    Construction performs no network dispatch (same discipline as
+    :func:`build_summarizer`).
+    """
+    return ExtractiveFirstSummarizer(build_summarizer(config_path))
 
 
 def zero_lifecycle_cost_ledger() -> dict:

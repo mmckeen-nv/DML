@@ -271,6 +271,8 @@ def _raw_ledger():
         bucket: {
             "summarizer_calls": 0, "failed_calls": 0, "known_input_tokens": 0,
             "known_output_tokens": 0, "unknown_usage_calls": 0,
+            # M15 Track A: the adapter's raw buckets carry the compactor split.
+            "extractive_calls": 0, "model_calls": 0,
         }
         for bucket in ("write", "maintenance")
     }
@@ -317,6 +319,9 @@ def test_metering_counts_every_attempt_and_captures_in_finally():
     # Unknown from the None report, the failed call, and the malformed report;
     # the later success does not clear the earlier unknowns.
     assert write["unknown_usage_calls"] == 3
+    # M15: the double declares no compactor tier — every call is model.
+    assert write["model_calls"] == 5
+    assert write["extractive_calls"] == 0
     assert ledger["maintenance"]["summarizer_calls"] == 0
 
 
