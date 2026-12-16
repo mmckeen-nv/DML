@@ -26,7 +26,7 @@ recounts, or estimates a token value.
 
 The prompt template is one of three pinned module constants (v1, sealed
 evidence history; v2, the M13 canonical-fact preservation contract; v3, the
-M14 list-value preservation extension); the
+M14 generalized canonical-forms contract); the
 station config must carry one verbatim and the identity block must pin its
 sha256.  The config
 shape is the contract's closed shape (``schema_version``, ``endpoint``,
@@ -127,20 +127,33 @@ PROMPT_TEMPLATE_V2 = (
 )
 PROMPT_TEMPLATE_V2_SHA256 = hashlib.sha256(PROMPT_TEMPLATE_V2.encode("utf-8")).hexdigest()
 
-#: v3 — v2's contract extended to LIST-VALUED fact statements (the M14
-#: longhaul5 roster-family failure).  v2's rule 1 was tuned on scalar values
-#: (``X is <value>.``); a canonical statement whose value is a semicolon-list
-#: of imperative steps (``the standing method for X remains: step; step;
-#: step.``) fell outside it, and the live qwen3-4b endpoint treated the list
-#: as decomposable facts: record 439 swapped the source's verb (``remains``
-#: -> ``is``), record 495 copied the canonical sentence then exploded the
-#: list into per-item ``<item> is the standing method ...`` lines, record
-#: 534 duplicated the canonical sentence on a second line.  v3 therefore (a)
-#: scopes rule 1 to the source's own standing verb (``remains`` included) and
-#: forbids verb substitution when a canonical form exists in the source —
-#: copy the source's canonical sentence character for character including
-#: its verb; (b) adds rule 2: a list-valued fact statement is ONE statement,
-#: copied verbatim including the whole list, exactly once — never decomposed
+#: v3 — v2's contract generalized to the complete ENUMERATED set of canonical
+#: fact-statement forms across the sealed workloads (the M14 longhaul5
+#: roster-family failure).  Scanning the generators
+#: (``scripts/m11_longhaul/generate.py`` plus ``scripts/m12_longhaul/
+#: generate.py`` variants longhaul3/4/5) yields exactly four canonical verb
+#: forms on the write-path record families: ``X is <value>.`` (every
+#: state/rota/span/quiet/open family in all three m12 variants, the
+#: longhaul3 cookbook and slip, the longhaul5 slip, and every m11 fact
+#: form), ``X stands as <value>.`` (the longhaul4 galley-roster cookbook),
+#: ``X stands at <value>.`` (the longhaul4 whisper-insert slip), and ``X
+#: remains <value>.`` (the longhaul5 smokehouse-roster cookbook — a
+#: list-valued statement).  The margin families and the m11 cookbook carry
+#: non-``X <verb> <value>`` sentences; they are covered by the general
+#: verbatim-copy rule, not by the enumerated forms.  v2's rule 1 was tuned
+#: on the scalar ``is`` form; a canonical statement whose verb is
+#: ``remains`` and whose value is a semicolon-list of imperative steps
+#: (``the standing method for X remains limp the hide; ...``) fell outside
+#: it, and the live qwen3-4b endpoint treated the list as decomposable
+#: facts: record 439 swapped the source's verb (``remains`` -> ``is``),
+#: record 495 copied the canonical sentence then exploded the list into
+#: per-item ``<item> is the standing method ...`` lines, record 534
+#: duplicated the canonical sentence on a second line.  v3 therefore (a)
+#: names the complete enumerated form set in rule 1 and forbids verb
+#: substitution when a canonical form exists in the source — copy the
+#: source's canonical sentence character for character including its verb;
+#: (b) adds rule 2: a list-valued fact statement is ONE statement, copied
+#: verbatim including the whole list, exactly once — never decomposed
 #: into per-item sentences, never duplicated; (c) keeps v2's terminal,
 #: no-new-facts, and single-paragraph rules and adds a list-value worked
 #: example with non-compliant contrasts (verb swap and decomposition), which
@@ -158,13 +171,15 @@ PROMPT_TEMPLATE_V3 = (
     "{max_len} words: the required structure matters more than keeping "
     "material, and dropping trailing material is required, never a mistake.\n"
     "Rules:\n"
-    "1. A fact statement is a sentence that states a fact about its subject, "
-    "of the form \"X is <value>.\" or the same shape with the source's own "
-    "standing verb (for example \"remains\"), where the value is a name, "
+    "1. A fact statement is a sentence that states a fact about its subject "
+    "in one of the canonical forms \"X is <value>.\", \"X remains <value>.\", "
+    "\"X stands as <value>.\", or \"X stands at <value>.\" (or the same "
+    "shape with the source's own standing verb), where the value is a name, "
     "number, date, unit-bearing quantity, or a list of steps or items "
     "separated by semicolons or commas. Copy every fact statement character "
     "for character, including its verb exactly as the source wrote it -- if "
-    "the source says \"remains\", the gist must say \"remains\"; never "
+    "the source says \"remains\", \"stands as\", or \"stands at\", the gist "
+    "must say \"remains\", \"stands as\", or \"stands at\"; never "
     "substitute \"is\" or any other verb for the source's verb -- and keeping "
     "any record label (a heading ending in a colon) that precedes it. The "
     "copy must use exactly the source's words in the source's order: never "

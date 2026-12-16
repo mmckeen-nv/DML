@@ -556,6 +556,60 @@ def test_v3_template_declares_the_list_value_contract():
     assert "was inserted into the fact statement" in template
 
 
+# --- M14: the enumerated canonical forms contract --------------------------------
+
+#: The complete canonical fact-statement form set, enumerated by scanning the
+#: sealed workload generators (scripts/m11_longhaul/generate.py plus
+#: scripts/m12_longhaul/generate.py variants longhaul3/4/5).  ``is`` covers
+#: every state/rota/span/quiet/open family in all variants, the longhaul3
+#: cookbook and slip, the longhaul5 slip, and every m11 fact form;
+#: ``stands as`` is the longhaul4 galley-roster cookbook; ``stands at`` is
+#: the longhaul4 whisper-insert slip; ``remains`` is the longhaul5
+#: smokehouse-roster cookbook.
+CANONICAL_FORMS = ("is", "remains", "stands as", "stands at")
+
+
+def test_v3_template_names_the_enumerated_canonical_forms():
+    template = st.PROMPT_TEMPLATE_V3
+    # Rule 1 names the complete enumerated set of canonical forms — verbatim
+    # AND sentence-terminal preservation generalizes beyond "X is <value>.".
+    for verb in CANONICAL_FORMS:
+        assert f'"X {verb} <value>."' in template
+        assert f'"{verb}"' in template
+    # Verb substitution is forbidden for every enumerated standing verb.
+    assert 'never substitute "is"' in template
+
+
+def test_v3_covers_every_canonical_verb_the_generators_emit():
+    # Contract test: re-derive the canonical verb set from the sealed m12
+    # generators and require v3 to name each one.  A future variant adding a
+    # new canonical verb form fails this test until the template names it.
+    from scripts.m12_longhaul import generate as g
+
+    emitted = set()
+    for lexicon in g._LEXICONS.values():
+        for key, template in lexicon.templates.items():
+            if key.startswith("q_"):  # query shapes are read-path, not write-path
+                continue
+            for verb in (" stands as ", " stands at ", " remains ", " is "):
+                if verb in template:
+                    emitted.add(verb.strip())
+    assert emitted == set(CANONICAL_FORMS)
+    for verb in emitted:
+        assert f'"{verb}"' in st.PROMPT_TEMPLATE_V3
+    # m11's fact forms are all "X is ..." shaped (phase/owner/budget/version/
+    # status/config): the m11 generator source carries no standing-verb
+    # canonical form outside the enumerated set.
+    import inspect
+
+    from scripts.m11_longhaul import generate as g11
+
+    m11_source = inspect.getsource(g11)
+    assert " is " in m11_source
+    for verb in (" stands as ", " stands at ", " remains "):
+        assert verb not in m11_source
+
+
 #: The three verbatim failing roster records from the M14 pre-gate sweep
 #: (station-probe-pregate-roster-sweep.json, v2 station 94bdc179...).  Each
 #: entry: (record_id, source text, canonical sentence, the failing v2 gist,
