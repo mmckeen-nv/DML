@@ -1732,6 +1732,9 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
         "trigger_attribution": trigger_report,
         "ledger_summarizer_calls": ledger_calls,
         "attribution_complete": trigger_report["calls"] == ledger_calls,
+        # M15 Track A: the metered ledger's extractive/model split (exact
+        # call counts per compactor tier, per stage bucket).
+        "compactor_attribution": lattice.compactor_attribution(),
     }
     return {
         "rows": rows,
@@ -2227,7 +2230,9 @@ def _preflight_consumer_smoke(snapshot, checkpoint_identity) -> None:
 def _build_summarizer(config_path):
     from daystrom_dml.services import m12_metering
 
-    return m12_metering.build_summarizer(config_path)
+    # M15 Track A (charter 2026-12-16): the declared compaction stack is
+    # extractive-first — the station v3 template is the escalation tier only.
+    return m12_metering.build_extractive_first_summarizer(config_path)
 
 
 def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
@@ -2330,6 +2335,14 @@ def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
             "serving_plan": args.serving_plan,
             "workload": str(args.workload),
         }
+        # M15 Track A: launch.json exposes the compactor tier honestly — the
+        # extractive-first declaration and the escalation template ride the
+        # summarizer identity's compactor block (None on a model-only stack).
+        _identity = launch["summarizer_identity"]
+        launch["compactor"] = (
+            deepcopy(_identity.get("compactor"))
+            if isinstance(_identity, dict) else None
+        )
         if launch["repo_commit"] == "unknown":
             raise RunnerError(
                 "repo commit provenance is unrecordable from this tree; "

@@ -125,6 +125,7 @@ import numpy as np
 
 from daystrom_dml import utils
 from daystrom_dml.dml_adapter import DMLAdapter
+from daystrom_dml.extractive_compactor import COMPACTOR_TIERS
 from daystrom_dml.memory_store import (
     COMPACTION_POLICIES,
     COMPACTION_POLICY_EAGER,
@@ -134,7 +135,7 @@ from daystrom_dml.multi_rag import MultiRAGStore, RAGBackendDescriptor
 from daystrom_dml.services.episode_tools import _digest
 from daystrom_dml.services.m8_memory_baseline import MemoryEvent, PersistentRAGBaseline
 from daystrom_dml.services import m12_metering
-from daystrom_dml.summarizer import DummySummarizer, Summarizer
+from daystrom_dml.summarizer import DummySummarizer, ExtractiveFirstSummarizer, Summarizer
 
 from scripts.m11_longhaul import generate as gen
 
@@ -145,6 +146,20 @@ from scripts.m11_longhaul import generate as gen
 # default and the historical behavior.
 POLICY_EAGER = COMPACTION_POLICY_EAGER
 POLICY_LAZY = COMPACTION_POLICY_LAZY
+
+# M15 Track A (charter 2026-12-16): the declared compactor tier.
+# ``model-only`` is the historical behavior and the default — every
+# compaction call reaches the summarizer (the station v3 template live; the
+# deterministic double on this instrument). ``extractive-first`` wraps the
+# summarizer in the deterministic extractive tier: records whose extraction
+# passes the canonical-admissibility checks compact with zero model calls
+# (metered as the true zero, usage source ``deterministic-extractive``), and
+# only extraction declines escalate to the model tier. The estimator double
+# sits INSIDE the tier, so its counters measure exactly the model-tier call
+# volume — what the tiered policy actually spends.
+COMPACTOR_MODEL_ONLY = "model-only"
+COMPACTOR_EXTRACTIVE_FIRST = "extractive-first"
+COMPACTOR_DECLARATIONS = (COMPACTOR_MODEL_ONLY, COMPACTOR_EXTRACTIVE_FIRST)
 
 RUNNER_VERSION = "m11-longhaul-runner-v2"
 ANSWERS_SCHEMA = "dml.m11.longhaul.answers.v1"
@@ -268,6 +283,19 @@ def _lifecycle_checkpoints(
     return names
 
 
+def _compactor_delta(before: dict, after: dict) -> dict:
+    """Per-bucket extractive/model call-count delta between snapshots (M15)."""
+    delta = {}
+    for bucket in ("write", "maintenance"):
+        delta[bucket] = {}
+        for key in ("extractive_calls", "model_calls"):
+            difference = int(after[bucket][key]) - int(before[bucket][key])
+            if difference < 0:
+                raise RunnerError(f"compactor counter regression: {bucket}.{key}")
+            delta[bucket][key] = difference
+    return delta
+
+
 def _phase_economics(checkpoints: list) -> dict:
     """Attribute estimator-derived tokens to write/maintenance buckets per phase.
 
@@ -277,19 +305,30 @@ def _phase_economics(checkpoints: list) -> dict:
     Any disagreement between the exact call counts and the estimator's call
     count, or a phase touching both buckets, fails closed — attribution is
     never guessed.
+
+    M15 Track A: under the tiered compactor the estimator sits INSIDE the
+    extractive tier, so it measures exactly the model-tier calls. The
+    reconciliation is therefore against the metered ledger's MODEL call
+    delta (extractive calls are ledger-receipted at the true zero and never
+    reach the estimator). Under ``model-only`` the model delta equals the
+    total call delta and the check is the historical one, byte-unchanged.
     """
     phases = []
     estimated = {"write": {"summarizer_calls": 0, "input_tokens": 0, "output_tokens": 0},
                  "maintenance": {"summarizer_calls": 0, "input_tokens": 0, "output_tokens": 0}}
-    for (name, ledger_before, est_before), (_next, ledger_after, est_after) in zip(
+    for (name, ledger_before, est_before, comp_before), \
+            (_next, ledger_after, est_after, comp_after) in zip(
             checkpoints, checkpoints[1:]):
         ledger_delta = m12_metering.lifecycle_cost_delta(ledger_before, ledger_after)
         est_delta = _cumulative_delta(est_before, est_after)
+        comp_delta = _compactor_delta(comp_before, comp_after)
         ledger_calls = {bucket: ledger_delta[bucket]["summarizer_calls"]
                         for bucket in ("write", "maintenance")}
-        if est_delta["summarizer_calls"] != sum(ledger_calls.values()):
+        model_calls = sum(comp_delta[bucket]["model_calls"]
+                          for bucket in ("write", "maintenance"))
+        if est_delta["summarizer_calls"] != model_calls:
             raise RunnerError(
-                f"estimator/ledger call-count divergence in phase after {name}")
+                f"estimator/model-tier call-count divergence in phase after {name}")
         active = [bucket for bucket, calls in ledger_calls.items() if calls]
         if len(active) > 1:
             raise RunnerError(
@@ -304,6 +343,7 @@ def _phase_economics(checkpoints: list) -> dict:
             "phase": f"{name}..{_next}",
             "ledger_delta": ledger_delta,
             "estimated_tokens": est_delta,
+            "compactor_delta": comp_delta,
             "attributed_bucket": attributed,
         })
     for bucket in estimated.values():
@@ -1286,7 +1326,8 @@ def _write_evidence(out_dir: Path, rows: list[dict], summary: dict) -> None:
 
 
 def run(workload_dir: Path, out_dir: Path, *, seed: int = 0,
-        compaction_policy: str = COMPACTION_POLICY_EAGER) -> dict:
+        compaction_policy: str = COMPACTION_POLICY_EAGER,
+        compactor: str = COMPACTOR_MODEL_ONLY) -> dict:
     """Execute both arms over the sealed workload and emit the evidence pack.
 
     ``compaction_policy`` (M14 Track A) is the lattice arms' declared
@@ -1294,11 +1335,20 @@ def run(workload_dir: Path, out_dir: Path, *, seed: int = 0,
     byte-unchanged answers) or ``lazy`` (verbatim ingest, per-crossing
     compaction, and the idle-batch window between the aging replay and the
     query phase). Undeclared values fail closed.
+
+    ``compactor`` (M15 Track A) is the declared compactor tier:
+    ``model-only`` (default; every compaction escalates to the summarizer —
+    the historical behavior) or ``extractive-first`` (the deterministic
+    extractive tier compacts admissible records with zero model calls and
+    fail-closed escalation of everything else). Undeclared values fail
+    closed.
     """
     workload_dir = Path(workload_dir)
     out_dir = Path(out_dir)
     if compaction_policy not in COMPACTION_POLICIES:
         raise RunnerError(f"compaction policy admits only {COMPACTION_POLICIES!r}")
+    if compactor not in COMPACTOR_DECLARATIONS:
+        raise RunnerError(f"compactor admits only {COMPACTOR_DECLARATIONS!r}")
     manifest = gen.verify_seal(workload_dir)  # fail-closed on any divergence
     events, queries, _ = gen.read_workload(workload_dir)
     event_bytes = (workload_dir / "events.jsonl").read_bytes()
@@ -1315,7 +1365,14 @@ def run(workload_dir: Path, out_dir: Path, *, seed: int = 0,
 
     # --- LATTICE arm (primary + cookbook "with") --------------------------
     probe = EstimatorUsageSummarizer(DummySummarizer())
-    lattice = build_lattice_adapter(state_dir / ARM_LATTICE, summarizer=probe)
+    # M15 Track A: under the extractive-first declaration the estimator sits
+    # INSIDE the tier — its counters measure exactly the model-tier volume,
+    # while the metered ledger receipts every compaction with its tier split.
+    lattice_summarizer: Summarizer = (
+        ExtractiveFirstSummarizer(probe)
+        if compactor == COMPACTOR_EXTRACTIVE_FIRST else probe
+    )
+    lattice = build_lattice_adapter(state_dir / ARM_LATTICE, summarizer=lattice_summarizer)
     # M14 Track A: the declared compaction policy binds before any ingestion;
     # the store setter is fail-closed (the value was validated above).
     lattice.store.compaction_policy = compaction_policy
@@ -1325,7 +1382,8 @@ def run(workload_dir: Path, out_dir: Path, *, seed: int = 0,
 
     def snapshot(index: int) -> None:
         checkpoints.append((checkpoint_names[index],
-                            lattice.lifecycle_cost_ledger(), probe.cumulative()))
+                            lattice.lifecycle_cost_ledger(), probe.cumulative(),
+                            lattice.compactor_attribution()))
 
     try:
         snapshot(0)
@@ -1351,6 +1409,7 @@ def run(workload_dir: Path, out_dir: Path, *, seed: int = 0,
         lattice_maintenance_cost = lattice.maintenance_cost()
         lattice_lifecycle_ledger = lattice.lifecycle_cost_ledger()
         lattice_trigger_attribution = lattice.store.compaction_trigger_report()
+        lattice_compactor_attribution = lattice.compactor_attribution()
     finally:
         lattice.close(persist=False)
     phase_economics = _phase_economics(checkpoints)
@@ -1366,9 +1425,25 @@ def run(workload_dir: Path, out_dir: Path, *, seed: int = 0,
         raise RunnerError(
             "compaction trigger log / lifecycle ledger call-count divergence: "
             f"{lattice_trigger_attribution['calls']} != {ledger_summarizer_calls}")
+    # M15 Track A: the store's per-compactor split and the metered ledger's
+    # compactor attribution must agree exactly, per tier, on every call.
+    for tier in COMPACTOR_TIERS:
+        store_tier_calls = lattice_trigger_attribution["compactors"][tier]["calls"]
+        metered_tier_calls = sum(
+            int(lattice_compactor_attribution[bucket][f"{tier}_calls"])
+            for bucket in ("write", "maintenance"))
+        if store_tier_calls != metered_tier_calls:
+            raise RunnerError(
+                f"compactor attribution divergence ({tier}): store log "
+                f"{store_tier_calls} != metered ledger {metered_tier_calls}")
 
     # --- LATTICE arm, cookbook ablation ("without" past-episode records) ---
-    ablation = build_lattice_adapter(state_dir / "lattice_no_cookbook")
+    ablation_summarizer = (
+        ExtractiveFirstSummarizer(DummySummarizer())
+        if compactor == COMPACTOR_EXTRACTIVE_FIRST else None
+    )
+    ablation = build_lattice_adapter(state_dir / "lattice_no_cookbook",
+                                     summarizer=ablation_summarizer)
     # M14: identical semantics — the same declared policy and, under lazy,
     # the same idle-batch window before its queries.
     ablation.store.compaction_policy = compaction_policy
@@ -1445,6 +1520,13 @@ def run(workload_dir: Path, out_dir: Path, *, seed: int = 0,
             "trigger_attribution": lattice_trigger_attribution,
             "ledger_summarizer_calls": ledger_summarizer_calls,
             "attribution_complete": True,  # a divergence raised above
+            # M15 Track A: the declared compactor tier and the measured
+            # extractive/model split (store receipts cross-checked against
+            # the metered ledger above).
+            "compactor": {
+                "tier": compactor,
+                "metered_attribution": lattice_compactor_attribution,
+            },
         },
         "arms": {
             ARM_LATTICE: {
@@ -1489,6 +1571,13 @@ def main(argv: Optional[list[str]] = None) -> int:
                         default=COMPACTION_POLICY_EAGER,
                         help="the lattice arms' declared compaction policy "
                              "(M14 Track A; default: eager, the historical behavior)")
+    parser.add_argument("--compactor", choices=COMPACTOR_DECLARATIONS,
+                        default=COMPACTOR_MODEL_ONLY,
+                        help="the declared compactor tier (M15 Track A): "
+                             "model-only (default, the historical behavior — "
+                             "every compaction escalates to the summarizer) or "
+                             "extractive-first (deterministic extractive tier "
+                             "with fail-closed model escalation)")
     parser.add_argument("--dry-run", action="store_true",
                         help="validate the workload seal and structure only")
     args = parser.parse_args(argv)
@@ -1499,6 +1588,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         except (gen.SealError, gen.SchemaError, RunnerError) as exc:
             print(json.dumps({"dry_run": "invalid", "error": str(exc)}, indent=1))
             return 1
+        report["compaction_policy"] = args.compaction_policy
+        report["compactor"] = args.compactor
         print(json.dumps(report, indent=1, sort_keys=True))
         return 0
 
@@ -1507,13 +1598,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 2
     try:
         summary = run(Path(args.workload), Path(args.out), seed=args.seed,
-                      compaction_policy=args.compaction_policy)
+                      compaction_policy=args.compaction_policy,
+                      compactor=args.compactor)
     except (gen.SealError, gen.SchemaError, RunnerError) as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 1
     gate = summary["measurements"]["gate"]
     print(json.dumps({"out": args.out, "answer_rows": summary["answer_rows"],
                       "compaction_policy": summary["compaction"]["policy"],
+                      "compactor": summary["compaction"]["compactor"]["tier"],
                       "gate": gate}, indent=1, sort_keys=True))
     return 0
 

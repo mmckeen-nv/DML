@@ -16,6 +16,12 @@ from typing import Callable, Any, Dict, Iterable, List, Optional, Sequence, Tupl
 import numpy as np
 
 from . import utils
+from .extractive_compactor import (
+    COMPACTOR_EXTRACTIVE,
+    COMPACTOR_MODEL,
+    COMPACTOR_TIERS,
+    USAGE_SOURCE_DETERMINISTIC_EXTRACTIVE,
+)
 from .vector_backend import VectorBackend, get_vector_backend
 from .summarizer import Summarizer
 
@@ -1246,13 +1252,25 @@ class MemoryStore:
         never estimated (the adapter's metering ledger holds the authoritative
         known/unknown accounting; this log is the per-call trigger
         attribution cross-checked against it).
+
+        M15 Track A: every receipt also attributes the compactor tier —
+        ``compactor: extractive|model`` — and its usage provenance. An
+        extractive receipt is the true zero (0/0 tokens, usage source
+        ``deterministic-extractive``): the deterministic tier dispatched no
+        model call. A summarizer that declares no tier attributes as
+        ``model`` (fail-closed: undeclared is never credited as extractive).
         """
         usage = getattr(self.summarizer, "last_usage", None)
         if usage is None:
             runner = getattr(self.summarizer, "runner", None)
             usage = getattr(runner, "last_usage", None)
+        compactor = getattr(self.summarizer, "last_compactor", None)
+        if compactor not in COMPACTOR_TIERS:
+            compactor = COMPACTOR_MODEL
         entry: Dict[str, Any] = {"trigger": trigger, "item_id": item_id,
-                                 "usage_known": False}
+                                 "usage_known": False,
+                                 "compactor": compactor,
+                                 "usage_source": "unknown"}
         if isinstance(usage, dict):
             input_tokens = usage.get("input_tokens")
             output_tokens = usage.get("output_tokens")
@@ -1261,6 +1279,9 @@ class MemoryStore:
                 entry["input_tokens"] = input_tokens
                 entry["output_tokens"] = output_tokens
                 entry["usage_known"] = True
+                entry["usage_source"] = (
+                    USAGE_SOURCE_DETERMINISTIC_EXTRACTIVE
+                    if compactor == COMPACTOR_EXTRACTIVE else "consumer")
         self._compaction_log.append(entry)
 
     def compaction_trigger_log(self) -> List[Dict]:
@@ -1273,22 +1294,34 @@ class MemoryStore:
 
         Mirrors the metering ledger's known/unknown convention: a trigger's
         token totals are None whenever any of its calls has unknown usage.
+
+        M15 Track A: the report also carries the per-compactor split
+        (``compactors``) with the same known/unknown convention, so the
+        extractive/model division of every compaction is auditable.
         """
         with self._lock:
             log = copy.deepcopy(self._compaction_log)
-        triggers = {}
-        for trigger in COMPACTION_TRIGGERS:
-            entries = [entry for entry in log if entry["trigger"] == trigger]
-            unknown = sum(1 for entry in entries if not entry["usage_known"])
-            triggers[trigger] = {
-                "calls": len(entries),
-                "unknown_usage_calls": unknown,
-                "input_tokens": (None if unknown else
-                                 sum(entry["input_tokens"] for entry in entries)),
-                "output_tokens": (None if unknown else
-                                  sum(entry["output_tokens"] for entry in entries)),
-            }
-        return {"calls": len(log), "triggers": triggers}
+
+        def _bucketize(key_values, key_name):
+            buckets = {}
+            for value in key_values:
+                entries = [entry for entry in log if entry[key_name] == value]
+                unknown = sum(1 for entry in entries if not entry["usage_known"])
+                buckets[value] = {
+                    "calls": len(entries),
+                    "unknown_usage_calls": unknown,
+                    "input_tokens": (None if unknown else
+                                     sum(entry["input_tokens"] for entry in entries)),
+                    "output_tokens": (None if unknown else
+                                      sum(entry["output_tokens"] for entry in entries)),
+                }
+            return buckets
+
+        return {
+            "calls": len(log),
+            "triggers": _bucketize(COMPACTION_TRIGGERS, "trigger"),
+            "compactors": _bucketize(COMPACTOR_TIERS, "compactor"),
+        }
 
     def _generate_summary(self, text: str, *, max_len: int,
                           trigger: str = TRIGGER_AGING_THRESHOLD,

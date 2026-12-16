@@ -25,6 +25,7 @@ from .contracts.profile import (
 )
 from .checkpoint import CheckpointManager
 from .embeddings import Embedder, create_embedder, embed_texts
+from .extractive_compactor import COMPACTOR_EXTRACTIVE, COMPACTOR_MODEL
 from .gpt_runner import GPTRunner
 from .memory_store import MemoryItem, MemoryStore
 from .vector_backend import NumpyVectorBackend
@@ -130,6 +131,14 @@ MAX_RETRIEVAL_TOP_K = 10
 SURVIVAL_LEDGER_KIND = "survival_ledger"
 SURVIVAL_ANCHOR_RE = re.compile(r"\b[A-Z][A-Z0-9]+(?:-[A-Z0-9]+)+\b")
 
+# M15 Track A: compactor tier -> raw ledger counter. A summarizer that
+# declares no tier attributes as model (fail-closed, never credited as
+# extractive).
+_COMPACTOR_COUNTERS = {
+    COMPACTOR_EXTRACTIVE: "extractive_calls",
+    COMPACTOR_MODEL: "model_calls",
+}
+
 
 class _MeteringSummarizer(Summarizer):
     """Summarizer proxy that records per-call cost into the adapter ledger.
@@ -141,6 +150,15 @@ class _MeteringSummarizer(Summarizer):
     its runner). Calls without reported usage increment
     ``unknown_usage_calls`` so aggregates stay ``None`` rather than fabricated
     (``m8_accounting.known_or_unknown``).
+
+    M15 Track A: each call is also attributed to its compactor tier
+    (``extractive_calls``/``model_calls`` per bucket, exposed via
+    :meth:`DMLAdapter.compactor_attribution`). A zero-token extractive call is
+    handled WITHOUT any station round-trip by the wrapped tier: it reports a
+    true-zero usage (0/0) with source ``deterministic-extractive``, so it
+    lands in the known-token totals as exactly 0 — never as a fake consumer
+    row and never as unknown usage. A summarizer declaring no tier attributes
+    as ``model`` (fail-closed).
     """
 
     def __init__(self, inner: Summarizer, ledger: Dict[str, Dict[str, int]], is_maintenance) -> None:
@@ -159,6 +177,10 @@ class _MeteringSummarizer(Summarizer):
         finally:
             if not succeeded:
                 bucket["failed_calls"] += 1
+            compactor = getattr(self._inner, "last_compactor", None)
+            counter = _COMPACTOR_COUNTERS.get(compactor, "model_calls") \
+                if isinstance(compactor, str) else "model_calls"
+            bucket[counter] += 1
             usage = getattr(self._inner, "last_usage", None)
             if usage is None:
                 runner = getattr(self._inner, "runner", None)
@@ -286,7 +308,10 @@ class DMLAdapter:
             self.summarizer = LLMSummarizer(self.runner)
         # M11 F8 cost ledger: exact call counts plus consumer-reported token
         # usage per stage. Token totals stay None whenever any call's usage
-        # is unknown; they are never zero-filled.
+        # is unknown; they are never zero-filled. M15 Track A: the raw
+        # buckets also carry the compactor-tier split (extractive/model);
+        # those counters feed ``compactor_attribution()`` only — the M12
+        # lifecycle ledger snapshot keeps its frozen v1 shape exactly.
         self._cost_ledger: Dict[str, Dict[str, int]] = {
             stage: {
                 "summarizer_calls": 0,
@@ -294,6 +319,8 @@ class DMLAdapter:
                 "known_input_tokens": 0,
                 "known_output_tokens": 0,
                 "unknown_usage_calls": 0,
+                "extractive_calls": 0,
+                "model_calls": 0,
             }
             for stage in ("write", "maintenance")
         }
@@ -2177,6 +2204,23 @@ class DMLAdapter:
         attempt. A bucket with no calls remains an exact architectural zero.
         """
         return _lifecycle_snapshot(self._cost_ledger)
+
+    def compactor_attribution(self) -> Dict[str, Dict[str, int]]:
+        """M15 Track A: the metered ledger's compactor-tier split.
+
+        Per stage bucket, the exact count of metered summarizer calls served
+        by the deterministic extractive tier (zero model tokens, usage source
+        ``deterministic-extractive``) vs the model tier. ``extractive_calls``
+        + ``model_calls`` always equals the bucket's ``summarizer_calls``.
+        Detached copy; mutating it cannot touch live counters.
+        """
+        return copy.deepcopy({
+            bucket: {
+                "extractive_calls": counters["extractive_calls"],
+                "model_calls": counters["model_calls"],
+            }
+            for bucket, counters in self._cost_ledger.items()
+        })
 
     @outside_production_profile
     def maintenance_cost(self) -> Optional[int]:

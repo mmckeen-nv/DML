@@ -1,0 +1,380 @@
+{
+ "artifact": "m15-extractive-compactor",
+ "date": "2026-12-16",
+ "instrument": "scripts.m11_longhaul.runner (no model, no network, no wall clock)",
+ "per_row_identity": {
+  "eager": {
+   "identical_to_model_only": true,
+   "rows": 88
+  },
+  "lazy": {
+   "identical_to_model_only": true,
+   "rows": 88
+  }
+ },
+ "runs": {
+  "eager/extractive-first": {
+   "compaction_calls": 294,
+   "consumer_ledger_maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 294,
+    "unknown_usage_calls": 0
+   },
+   "correction_fidelity": {
+    "correct": 18,
+    "rate": 1.0,
+    "superseded_values_rejected": {
+     "correct": 18,
+     "rate": 1.0,
+     "total": 18
+    },
+    "total": 18
+   },
+   "estimator_model_tier_maintenance": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "total_tokens": 0
+   },
+   "gated_verdicts": {
+    "correction_fidelity": "PASS",
+    "read_cost": "PASS"
+   },
+   "gist_correctness": {
+    "cold_gist_served_from_gist": {
+     "gist_served": 14,
+     "total": 14
+    },
+    "correct": 19,
+    "max_served_level": 4,
+    "rate": 0.95,
+    "total": 20
+   },
+   "metered_compactor_attribution": {
+    "maintenance": {
+     "extractive_calls": 294,
+     "model_calls": 0
+    },
+    "write": {
+     "extractive_calls": 0,
+     "model_calls": 0
+    }
+   },
+   "trigger_attribution": {
+    "calls": 294,
+    "compactors": {
+     "extractive": {
+      "calls": 294,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "unknown_usage_calls": 0
+     },
+     "model": {
+      "calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "unknown_usage_calls": 0
+     }
+    },
+    "triggers": {
+     "aging_threshold": {
+      "calls": 294,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "unknown_usage_calls": 0
+     },
+     "idle_batch": {
+      "calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "unknown_usage_calls": 0
+     },
+     "ingest": {
+      "calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "unknown_usage_calls": 0
+     }
+    }
+   }
+  },
+  "eager/model-only": {
+   "compaction_calls": 294,
+   "consumer_ledger_maintenance": {
+    "failed_calls": 0,
+    "input_tokens": null,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": null,
+    "summarizer_calls": 294,
+    "unknown_usage_calls": 294
+   },
+   "correction_fidelity": {
+    "correct": 18,
+    "rate": 1.0,
+    "superseded_values_rejected": {
+     "correct": 18,
+     "rate": 1.0,
+     "total": 18
+    },
+    "total": 18
+   },
+   "estimator_model_tier_maintenance": {
+    "input_tokens": 4718,
+    "output_tokens": 4718,
+    "summarizer_calls": 294,
+    "total_tokens": 9436
+   },
+   "gated_verdicts": {
+    "correction_fidelity": "PASS",
+    "read_cost": "PASS"
+   },
+   "gist_correctness": {
+    "cold_gist_served_from_gist": {
+     "gist_served": 14,
+     "total": 14
+    },
+    "correct": 19,
+    "max_served_level": 4,
+    "rate": 0.95,
+    "total": 20
+   },
+   "metered_compactor_attribution": {
+    "maintenance": {
+     "extractive_calls": 0,
+     "model_calls": 294
+    },
+    "write": {
+     "extractive_calls": 0,
+     "model_calls": 0
+    }
+   },
+   "trigger_attribution": {
+    "calls": 294,
+    "compactors": {
+     "extractive": {
+      "calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "unknown_usage_calls": 0
+     },
+     "model": {
+      "calls": 294,
+      "input_tokens": null,
+      "output_tokens": null,
+      "unknown_usage_calls": 294
+     }
+    },
+    "triggers": {
+     "aging_threshold": {
+      "calls": 294,
+      "input_tokens": null,
+      "output_tokens": null,
+      "unknown_usage_calls": 294
+     },
+     "idle_batch": {
+      "calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "unknown_usage_calls": 0
+     },
+     "ingest": {
+      "calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "unknown_usage_calls": 0
+     }
+    }
+   }
+  },
+  "lazy/extractive-first": {
+   "compaction_calls": 296,
+   "consumer_ledger_maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 296,
+    "unknown_usage_calls": 0
+   },
+   "correction_fidelity": {
+    "correct": 18,
+    "rate": 1.0,
+    "superseded_values_rejected": {
+     "correct": 18,
+     "rate": 1.0,
+     "total": 18
+    },
+    "total": 18
+   },
+   "estimator_model_tier_maintenance": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "total_tokens": 0
+   },
+   "gated_verdicts": {
+    "correction_fidelity": "PASS",
+    "read_cost": "PASS"
+   },
+   "gist_correctness": {
+    "cold_gist_served_from_gist": {
+     "gist_served": 14,
+     "total": 14
+    },
+    "correct": 19,
+    "max_served_level": 4,
+    "rate": 0.95,
+    "total": 20
+   },
+   "metered_compactor_attribution": {
+    "maintenance": {
+     "extractive_calls": 296,
+     "model_calls": 0
+    },
+    "write": {
+     "extractive_calls": 0,
+     "model_calls": 0
+    }
+   },
+   "trigger_attribution": {
+    "calls": 296,
+    "compactors": {
+     "extractive": {
+      "calls": 296,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "unknown_usage_calls": 0
+     },
+     "model": {
+      "calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "unknown_usage_calls": 0
+     }
+    },
+    "triggers": {
+     "aging_threshold": {
+      "calls": 294,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "unknown_usage_calls": 0
+     },
+     "idle_batch": {
+      "calls": 2,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "unknown_usage_calls": 0
+     },
+     "ingest": {
+      "calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "unknown_usage_calls": 0
+     }
+    }
+   }
+  },
+  "lazy/model-only": {
+   "compaction_calls": 296,
+   "consumer_ledger_maintenance": {
+    "failed_calls": 0,
+    "input_tokens": null,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": null,
+    "summarizer_calls": 296,
+    "unknown_usage_calls": 296
+   },
+   "correction_fidelity": {
+    "correct": 18,
+    "rate": 1.0,
+    "superseded_values_rejected": {
+     "correct": 18,
+     "rate": 1.0,
+     "total": 18
+    },
+    "total": 18
+   },
+   "estimator_model_tier_maintenance": {
+    "input_tokens": 4750,
+    "output_tokens": 4750,
+    "summarizer_calls": 296,
+    "total_tokens": 9500
+   },
+   "gated_verdicts": {
+    "correction_fidelity": "PASS",
+    "read_cost": "PASS"
+   },
+   "gist_correctness": {
+    "cold_gist_served_from_gist": {
+     "gist_served": 14,
+     "total": 14
+    },
+    "correct": 19,
+    "max_served_level": 4,
+    "rate": 0.95,
+    "total": 20
+   },
+   "metered_compactor_attribution": {
+    "maintenance": {
+     "extractive_calls": 0,
+     "model_calls": 296
+    },
+    "write": {
+     "extractive_calls": 0,
+     "model_calls": 0
+    }
+   },
+   "trigger_attribution": {
+    "calls": 296,
+    "compactors": {
+     "extractive": {
+      "calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "unknown_usage_calls": 0
+     },
+     "model": {
+      "calls": 296,
+      "input_tokens": null,
+      "output_tokens": null,
+      "unknown_usage_calls": 296
+     }
+    },
+    "triggers": {
+     "aging_threshold": {
+      "calls": 294,
+      "input_tokens": null,
+      "output_tokens": null,
+      "unknown_usage_calls": 294
+     },
+     "idle_batch": {
+      "calls": 2,
+      "input_tokens": null,
+      "output_tokens": null,
+      "unknown_usage_calls": 2
+     },
+     "ingest": {
+      "calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "unknown_usage_calls": 0
+     }
+    }
+   }
+  }
+ },
+ "workload": {
+  "event_count": 296,
+  "query_count": 40,
+  "seed": 20261205,
+  "set_digest": "538412c3214a52142313aba5a08597e4441067bdc54e60d4cdde75f6787c1c44",
+  "workload_id": "longhaul"
+ }
+}
