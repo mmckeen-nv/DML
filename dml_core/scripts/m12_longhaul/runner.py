@@ -79,6 +79,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from daystrom_dml import utils
+from daystrom_dml.memory_store import ACCESS_VIA_CO_SERVED
 from daystrom_dml.contracts.agent_episode import (
     EXECUTION_PROTOCOL_V2,
     QWEN3_SFT_V1_CONSUMER_PROFILE,
@@ -1154,6 +1155,10 @@ class LatticeRetrieveBackend:
         entry["co_served_source"] = True
         entry["co_served_for"] = str(top.get("id"))
         items.append(entry)
+        # M15 Track B: the co-served lineage source is a receipted read in
+        # this dispatch — it counts as accessed for access-gated compaction.
+        self._adapter.store.record_dispatch_access(
+            [source.id], via=ACCESS_VIA_CO_SERVED)
         return {"gist_id": top.get("id"), "source_id": entry["id"],
                 "reason": "incomplete_canonical_coverage",
                 "dropped_ids": dropped_ids}
@@ -1515,7 +1520,7 @@ def _ingestion_receipts(adapter) -> list:
 # M14 Track A: the lazy compaction policy's maintenance-while-idle hook.
 # ---------------------------------------------------------------------------
 
-def idle_batch_window(adapter, *, now: int) -> dict:
+def idle_batch_window(adapter, *, now: int, access_gated: bool = False) -> dict:
     """The lazy policy's idle-batch maintenance entry point (M14 Track A).
 
     Invoked by the matrix BETWEEN the aging replay and the query phase: one
@@ -1527,18 +1532,29 @@ def idle_batch_window(adapter, *, now: int) -> dict:
     trigger by the store's compaction log. Ordering invariant: after this
     window every active cold node below the abstraction ceiling is a
     compacted gist, so cold arcs have gists when the first query runs.
+
+    M15 Track B: when access gating is declared, the window compacts only
+    the cold nodes authorized by receipted read access; the report declares
+    the gated (skipped, verbatim-serving) vs compacted counts, and the
+    ordering invariant is its restated form — every cold arc holds a gist OR
+    its verbatim record before its queries run.
     """
     adapter._maintenance_active = True
     try:
         compacted = adapter.store.compact_idle_batch(now=float(now))
     finally:
         adapter._maintenance_active = False
-    return {"now": int(now), "trigger": "idle_batch",
-            "compacted": len(compacted),
-            "compacted_ids": [int(value) for value in compacted]}
+    report = {"now": int(now), "trigger": "idle_batch",
+              "compacted": len(compacted),
+              "compacted_ids": [int(value) for value in compacted]}
+    if access_gated:
+        outcome = adapter.store.compaction_gate_outcome()
+        report["gated"] = len(outcome["gated_ids"])
+        report["gated_ids"] = [int(value) for value in outcome["gated_ids"]]
+    return report
 
 
-def _cold_gist_ordering(store) -> dict:
+def _cold_gist_ordering(store, *, access_gated: bool = False) -> dict:
     """The ordering-invariant probe: cold nodes hold gists before queries.
 
     A node is cold when its decayed fidelity sits below the store's
@@ -1547,14 +1563,33 @@ def _cold_gist_ordering(store) -> dict:
     abstraction is architecturally complete) is itself a compacted gist
     (``meta.abstracted_from`` set). A violation names the offending ids; it
     is evidence, never repaired.
+
+    M15 Track B: under declared access gating the invariant is its restated
+    form — every cold arc holds a gist OR its verbatim record before its
+    queries run, at ANY level (a never-compacted node decays past the
+    abstraction ceiling verbatim; the ceiling's "abstraction complete"
+    exemption presumes compaction happened). A never-accessed cold node
+    serving verbatim is the declared design point (``cold_serving_verbatim``),
+    not a violation; a violation is a cold node that can serve NEITHER (no
+    gist and no verbatim text).
     """
     items = list(store.items())
     cold = [item for item in items if float(item.fidelity) < float(store.tau_s)]
-    violations = [int(item.id) for item in cold
-                  if (item.meta or {}).get("abstracted_from") is None
-                  and int(item.level) < int(store.K)]
+    if not access_gated:
+        violations = [int(item.id) for item in cold
+                      if (item.meta or {}).get("abstracted_from") is None
+                      and int(item.level) < int(store.K)]
+        return {"cold_active": len(cold),
+                "cold_without_gist": len(violations),
+                "violation_ids": violations,
+                "holds": not violations}
+    without_gist = [item for item in cold
+                    if (item.meta or {}).get("abstracted_from") is None]
+    violations = [int(item.id) for item in without_gist
+                  if not (item.text or "").strip()]
     return {"cold_active": len(cold),
-            "cold_without_gist": len(violations),
+            "cold_without_gist": len(without_gist),
+            "cold_serving_verbatim": [int(item.id) for item in without_gist],
             "violation_ids": violations,
             "holds": not violations}
 
@@ -1568,7 +1603,8 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
                       limits: EpisodeLimits | None = None,
                       served_token_meter=None,
                       compaction_policy: str = POLICY_EAGER,
-                      serving_plan: str = SERVING_PLAN_V1) -> dict:
+                      serving_plan: str = SERVING_PLAN_V1,
+                      access_gated: bool = False) -> dict:
     """Execute both arms over identical event bytes; the full paired matrix.
 
     Construction/execution order per contract section 5.1: lattice adapter +
@@ -1601,6 +1637,15 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
     declared clause-2 trim: the detail_drilldown lineage leg is scoped to
     the query's declared ``target_facts``. The active version is declared
     in the backend identity of every lattice row.
+
+    ``access_gated`` (M15 Track B) declares access-gated compaction on the
+    lazy scheduler: a cold node's compaction is authorized only by a
+    receipted read access (served, co-served, or lineage-drilled, plus the
+    lineage sources of accessed gists); never-accessed cold arcs serve
+    verbatim. The honest rule for this sealed workload: the pre-query idle
+    window sees ONLY reads that already happened — the runner never uses
+    query-schedule knowledge to pre-compact (that would be leakage into the
+    gate). Gating requires the lazy policy; anything else fails closed.
     """
     lifecycle_reader = lifecycle_reader or _default_lifecycle_reader
     zero_lifecycle = zero_lifecycle or _default_zero_lifecycle
@@ -1616,6 +1661,8 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
         raise RunnerError(f"compaction policy admits only {COMPACTION_POLICIES!r}")
     if serving_plan not in SERVING_PLANS:
         raise RunnerError(f"serving plan admits only {SERVING_PLANS!r}")
+    if access_gated and compaction_policy != POLICY_LAZY:
+        raise RunnerError("access-gated compaction requires the lazy compaction policy")
 
     # Fail-closed consistency: the supplied battery/events must match the
     # manifest and the sealed event bytes exactly (structural validation; the
@@ -1642,6 +1689,9 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
     # M14: the declared compaction policy binds before any ingestion; the
     # store setter is fail-closed (the value was validated above).
     lattice.store.compaction_policy = compaction_policy
+    if access_gated:
+        # M15 Track B: reads drive compaction; the store setter is fail-closed.
+        lattice.store.access_gated_compaction = True
     summarizer_identity = None
     idle_batch = None
     ordering = None
@@ -1654,19 +1704,31 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
         seed_receipts = _ingestion_receipts(lattice)
         aging = []
         for index, now in enumerate(schedule):
-            m11.replay_aging_schedule(lattice, [now])
+            m11.replay_aging_schedule(lattice, [now], access_gated=access_gated)
             lifecycle[f"aging-{index:03d}"] = lifecycle_reader(lattice)
             items = list(lattice.store.items())
             gists = [item for item in items if (item.meta or {}).get("abstracted_from") is not None]
-            aging.append({"now": now, "items": len(items), "gists": len(gists),
-                          "max_level": max((int(item.level) for item in items), default=0)})
+            entry = {"now": now, "items": len(items), "gists": len(gists),
+                     "max_level": max((int(item.level) for item in items), default=0)}
+            if access_gated:
+                # M15 Track B: the pass's gate outcome (cold candidates the
+                # pass skipped for want of a receipted read access).
+                outcome = lattice.store.compaction_gate_outcome()
+                entry["gated"] = len(outcome["gated_ids"])
+                entry["compacted"] = len(outcome["compacted_ids"])
+            aging.append(entry)
         if compaction_policy == POLICY_LAZY:
             # M14 Track A: the maintenance routine while the lattice is idle —
             # after the aging replay, before any query — so every cold arc
             # holds a gist when the first retrieval runs (ordering invariant).
-            idle_batch = idle_batch_window(lattice, now=query_at)
+            # M15 Track B: under access gating the window compacts only the
+            # cold nodes with receipted read access; at this sealed
+            # workload's geometry no dispatch has run yet, so the honest
+            # window compacts nothing and cold arcs serve verbatim.
+            idle_batch = idle_batch_window(lattice, now=query_at,
+                                           access_gated=access_gated)
             lifecycle["idle-batch"] = lifecycle_reader(lattice)
-        ordering = _cold_gist_ordering(lattice.store)
+        ordering = _cold_gist_ordering(lattice.store, access_gated=access_gated)
         lattice_inventory = build_lattice_inventory(pre_aging, lattice)
     except Exception:
         lattice.close(persist=False)
@@ -1727,6 +1789,7 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
                        for bucket in ("write", "maintenance"))
     compaction = {
         "policy": compaction_policy,
+        "access_gated": bool(access_gated),
         "idle_batch_window": idle_batch,
         "ordering_invariant": ordering,
         "trigger_attribution": trigger_report,
@@ -2268,6 +2331,10 @@ def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
                              "co-serving on incomplete coverage), or gist-first-v3 "
                              "(M15 Track C: v2 plus the target-fact-scoped "
                              "detail_drilldown lineage leg)")
+    parser.add_argument("--compaction-access-gated", action="store_true",
+                        help="M15 Track B: gate lazy compaction on receipted read "
+                             "access (requires --compaction-policy lazy; "
+                             "never-accessed cold arcs serve verbatim)")
     args = parser.parse_args(argv)
 
     try:
@@ -2278,6 +2345,9 @@ def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
         _closed_value("--output-tokens", args.output_tokens, (OUTPUT_TOKENS,))
         _closed_value("--compaction-policy", args.compaction_policy, COMPACTION_POLICIES)
         _closed_value("--serving-plan", args.serving_plan, SERVING_PLANS)
+        if args.compaction_access_gated and args.compaction_policy != POLICY_LAZY:
+            raise RunnerError(
+                "--compaction-access-gated requires --compaction-policy lazy")
         checkpoint_identity = None
         if args.development_checkpoint:
             checkpoint_identity = _load_checkpoint_identity(args.development_checkpoint)
@@ -2286,6 +2356,7 @@ def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
             report = dry_run(Path(args.workload), decisive=decisive)
             report["policy"]["compaction_policy"] = args.compaction_policy
             report["policy"]["serving_plan"] = args.serving_plan
+            report["policy"]["compaction_access_gated"] = bool(args.compaction_access_gated)
             if checkpoint_identity is not None:
                 report["checkpoint_identity"] = checkpoint_identity
             print(json.dumps(report, indent=1, sort_keys=True))
@@ -2333,6 +2404,7 @@ def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
             "summarizer_identity": deepcopy(getattr(summarizer_obj, "identity", None)),
             "compaction_policy": args.compaction_policy,
             "serving_plan": args.serving_plan,
+            "compaction_access_gated": bool(args.compaction_access_gated),
             "workload": str(args.workload),
         }
         # M15 Track A: launch.json exposes the compactor tier honestly — the
@@ -2391,7 +2463,8 @@ def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
                 lattice_adapter_factory=lattice_adapter_factory,
                 rag_store_factory=rag_store_factory, episode_sink=sink,
                 compaction_policy=args.compaction_policy,
-                serving_plan=args.serving_plan)
+                serving_plan=args.serving_plan,
+                access_gated=args.compaction_access_gated)
         except Exception as exc:  # noqa: BLE001 — a stop leaves a partial failed attempt
             stream.close()
             _write_json(out_dir / "attempt.json", {

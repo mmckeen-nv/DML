@@ -27,7 +27,7 @@ from .checkpoint import CheckpointManager
 from .embeddings import Embedder, create_embedder, embed_texts
 from .extractive_compactor import COMPACTOR_EXTRACTIVE, COMPACTOR_MODEL
 from .gpt_runner import GPTRunner
-from .memory_store import MemoryItem, MemoryStore
+from .memory_store import ACCESS_VIA_SERVED, MemoryItem, MemoryStore
 from .vector_backend import NumpyVectorBackend
 from .metrics import (
     record_operation,
@@ -3106,6 +3106,13 @@ class DMLAdapter:
                 else ""
             )
         entries, context, tokens_used = self._compact_context_items(items, prefix=personality_block)
+
+        # M15 Track B: receipt this dispatch's served set into the store's
+        # access journal — the receipted dispatch record that is the only
+        # authorization input to access-gated compaction. Recording is
+        # observability; the gate binds only when declared on the store.
+        self.store.record_dispatch_access(
+            [int(item.id) for item in items], via=ACCESS_VIA_SERVED)
 
         # F7: the router's token budget binds the actual context returned.
         budget_report: Optional[Dict[str, Any]] = None
