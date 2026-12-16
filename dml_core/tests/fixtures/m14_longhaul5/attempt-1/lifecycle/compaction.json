@@ -1,0 +1,40 @@
+{
+ "attribution_complete": true,
+ "idle_batch_window": {
+  "compacted": 0,
+  "compacted_ids": [],
+  "now": 1815443200,
+  "trigger": "idle_batch"
+ },
+ "ledger_summarizer_calls": 888,
+ "ordering_invariant": {
+  "cold_active": 888,
+  "cold_without_gist": 0,
+  "holds": true,
+  "violation_ids": []
+ },
+ "policy": "lazy",
+ "trigger_attribution": {
+  "calls": 888,
+  "triggers": {
+   "aging_threshold": {
+    "calls": 888,
+    "input_tokens": 881339,
+    "output_tokens": 25149,
+    "unknown_usage_calls": 0
+   },
+   "idle_batch": {
+    "calls": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "unknown_usage_calls": 0
+   },
+   "ingest": {
+    "calls": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "unknown_usage_calls": 0
+   }
+  }
+ }
+}

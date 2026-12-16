@@ -272,8 +272,12 @@ def control_evidence(tmp_path):
 
 
 def score(rows, control_evidence, **kwargs):
+    # Default economics pass clause 5 at both chartered boundaries exactly
+    # (maintenance 1,000 tokens/episode; break-even 1,200 episodes).
     return gate.score(rows, make_queries(), make_manifest(),
                       lifecycle=kwargs.pop("lifecycle", make_lifecycle()),
+                      economics=kwargs.pop("economics",
+                                           _economics_with_maintenance(120_000)),
                       control_evidence=str(control_evidence), **kwargs)
 
 
@@ -284,7 +288,9 @@ def score(rows, control_evidence, **kwargs):
 def test_score_pass_baseline(control_evidence):
     scorecard = score(make_rows(), control_evidence)
     assert scorecard["overall"] == "PASS"
-    assert [scorecard["clauses"][f"clause_{i}"]["pass"] for i in (1, 2, 3, 4)]
+    assert [scorecard["clauses"][f"clause_{i}"]["pass"] for i in (1, 2, 3, 4, 5)] == \
+        [True] * 5
+    assert scorecard["verdict"] == "PASS 5/5"
     assert scorecard["clauses"]["clause_5"]["reported"] is True
 
 
@@ -652,10 +658,12 @@ def test_clause4_metering_phase_violation(control_evidence):
 
 
 # ---------------------------------------------------------------------------
-# Clause 5 — reported only.
+# Clause 5 — lifecycle economics (gated by the M14 charter, 2026-12-14).
 # ---------------------------------------------------------------------------
 
-def test_clause5_reported_never_gated(control_evidence):
+def test_clause5_gate_fail_closed_on_unknown_report_fields(control_evidence):
+    # The report fields still carry unknowns honestly (None, never an
+    # inferred zero) — and under the M14 charter the unknowns FAIL the gate.
     economics = {"clause5": {
         "metered_lifecycle_tokens": {"lattice": None, "rag": 2400},
         "rag_to_lattice_ratio": None,
@@ -665,19 +673,21 @@ def test_clause5_reported_never_gated(control_evidence):
     scorecard = score(make_rows(), control_evidence, economics=economics)
     clause5 = scorecard["clauses"]["clause_5"]
     assert clause5["reported"] is True
-    assert "pass" not in clause5
+    assert clause5["pass"] is False
     assert clause5["observed"]["metered_lifecycle_tokens"]["lattice"] is None
-    assert scorecard["overall"] == "PASS"  # clause 5 cannot rescue or overturn 1-4
+    assert scorecard["overall"] == "FAIL"  # clause 5 gates like clauses 1-4
+    assert scorecard["verdict"] == "FAIL 4/5"
 
 
 def test_clause5_carries_informational_total_read_ratio(control_evidence):
     # M13 amendment 3: the pre-amendment total-token ratio moved here.
-    economics = {"clause5": {
+    economics = _economics_with_maintenance(120_000)
+    economics["clause5"] = {
         "metered_lifecycle_tokens": {"lattice": 1200, "rag": 2400},
         "rag_to_lattice_ratio": 2.0,
         "unknown_components": {"lattice": [], "rag": []},
         "unmeasured": {"embedding_compute": None},
-    }}
+    }
     clause5 = score(make_rows(), control_evidence, economics=economics)[
         "clauses"]["clause_5"]
     totals = clause5["observed"]["policy_total_read_tokens"]
@@ -715,23 +725,99 @@ def test_clause5_served_break_even_math(control_evidence):
     assert cross["maintenance_tokens_per_episode"] == pytest.approx(1000.0)
     assert cross["break_even_episodes"] == pytest.approx(1200.0)
     assert cross["episodes_per_arm"] == QUERY_COUNT
+    # Both chartered thresholds are met AT the boundary (<=): the gate passes.
+    assert clause5["pass"] is True
+    assert clause5["failure_ids"] == []
+
+
+def test_clause5_maintenance_threshold_boundary(control_evidence):
+    # 1,000 tokens/episode passes; one token over fails.
+    passing = score(make_rows(), control_evidence,
+                    economics=_economics_with_maintenance(120_000))[
+        "clauses"]["clause_5"]
+    assert passing["observed"]["served_evidence_break_even"][
+        "maintenance_tokens_per_episode"] == pytest.approx(1000.0)
+    assert passing["pass"] is True
+    # Isolate the maintenance failure: savings 200/episode keep break-even at
+    # 600.6 episodes while maintenance/episode sits one token over the bar.
+    rows = make_rows(**{q["query_id"]: {"rag": {"served": 300}}
+                        for q in make_queries()})
+    failing = score(rows, control_evidence,
+                    economics=_economics_with_maintenance(120_120))[
+        "clauses"]["clause_5"]
+    cross = failing["observed"]["served_evidence_break_even"]
+    assert cross["maintenance_tokens_per_episode"] == pytest.approx(1001.0)
+    assert cross["break_even_episodes"] == pytest.approx(600.6)
+    assert failing["pass"] is False
+    assert failing["failure_ids"] == [
+        {"quantity": "maintenance_tokens_per_episode",
+         "value": pytest.approx(1001.0)}]
+
+
+def test_clause5_break_even_threshold_boundary(control_evidence):
+    # Break-even 1,200 episodes passes (the default economics sit exactly on
+    # it); a smaller per-episode saving pushes break-even past 1,200 and
+    # fails while maintenance/episode still clears.
+    rows = make_rows(**{q["query_id"]: {"rag": {"served": 199}}
+                        for q in make_queries()})
+    scorecard = score(rows, control_evidence,
+                      economics=_economics_with_maintenance(120_000))
+    clause5 = scorecard["clauses"]["clause_5"]
+    cross = clause5["observed"]["served_evidence_break_even"]
+    assert cross["served_savings_tokens_per_episode"] == pytest.approx(99.0)
+    assert cross["maintenance_tokens_per_episode"] == pytest.approx(1000.0)
+    assert cross["break_even_episodes"] == pytest.approx(120_000 / 99)
+    assert clause5["pass"] is False
+    assert [f["quantity"] for f in clause5["failure_ids"]] == ["break_even_episodes"]
+    # Only clause 5 fails: the verdict counts all five clauses.
+    assert scorecard["overall"] == "FAIL"
+    assert scorecard["verdict"] == "FAIL 4/5"
+    assert [scorecard["clauses"][f"clause_{i}"]["pass"] for i in (1, 2, 3, 4)] == \
+        [True] * 4
 
 
 def test_clause5_break_even_unknown_stays_none(control_evidence):
-    # Unknown maintenance -> no inferred zero; lattice serving MORE than rag
-    # (negative saving) -> no break-even episode count.
+    # Unknown maintenance -> no inferred zero, gate FAIL; lattice serving MORE
+    # than rag (negative saving) -> no break-even episode count, gate FAIL.
     clause5 = score(make_rows(), control_evidence, economics=None)[
         "clauses"]["clause_5"]
     cross = clause5["observed"]["served_evidence_break_even"]
     assert cross["maintenance_tokens"] is None
     assert cross["break_even_episodes"] is None
     assert cross["served_savings_tokens_per_episode"] == pytest.approx(100.0)
+    assert clause5["pass"] is False
+    assert {f["quantity"] for f in clause5["failure_ids"]} == {
+        "maintenance_tokens_per_episode", "break_even_episodes"}
     rows = make_rows(**{q["query_id"]: {"rag": {"served": 80}}
                         for q in make_queries()})
     cross = gate.served_break_even(gate.served_read_token_totals(rows),
                                    120_000, QUERY_COUNT)
     assert cross["served_savings_tokens_per_episode"] == pytest.approx(-20.0)
     assert cross["break_even_episodes"] is None
+    clause5 = score(rows, control_evidence,
+                    economics=_economics_with_maintenance(120_000))[
+        "clauses"]["clause_5"]
+    assert clause5["pass"] is False
+    assert any(f["quantity"] == "break_even_episodes"
+               for f in clause5["failure_ids"])
+
+
+def test_clause5_fail_closed_on_estimated_served_counts(control_evidence):
+    # Estimated served counts (admissible in analysis replay only) fail the
+    # clause-5 gate closed exactly as they fail clause 2.
+    rows = make_rows(**{q["query_id"]: {"lattice": {"served_estimated": True}}
+                        for q in make_queries()})
+    replay = gate.score(rows, make_queries(), make_manifest(),
+                        lifecycle=make_lifecycle(),
+                        economics=_economics_with_maintenance(120_000),
+                        control_evidence=str(control_evidence),
+                        allow_estimated_served=True)
+    clause5 = replay["clauses"]["clause_5"]
+    assert clause5["observed"]["served_evidence_break_even"][
+        "token_counts_estimated"] is True
+    assert clause5["pass"] is False
+    assert any(f.get("error") == "estimated served token count"
+               for f in clause5["failure_ids"])
 
 
 # ---------------------------------------------------------------------------
@@ -760,12 +846,15 @@ def test_cli_scores_an_attempt_dir(control_evidence, tmp_path):
                       "--control-evidence", str(control_evidence), "--out", str(out)])
     # The 28-query mini matrix is honestly scored: clauses 2-4 pass, clause 1's
     # paired-trinomial lower bound cannot clear -0.02 at this small n (the
-    # decisive-mix baseline in test_score_pass_baseline proves the PASS path).
+    # decisive-mix baseline in test_score_pass_baseline proves the PASS path),
+    # and without lifecycle economics the clause-5 gate fails closed.
     assert code == 1
     scorecard = json.loads(out.read_text())
     assert scorecard["overall"] == "FAIL"
+    assert scorecard["verdict"] == "FAIL 3/5"
     assert scorecard["clauses"]["clause_1"]["pass"] is False
     assert [scorecard["clauses"][f"clause_{i}"]["pass"] for i in (2, 3, 4)] == [True] * 3
+    assert scorecard["clauses"]["clause_5"]["pass"] is False
 
 
 def test_cli_error_and_fail_exit_codes(control_evidence, tmp_path):

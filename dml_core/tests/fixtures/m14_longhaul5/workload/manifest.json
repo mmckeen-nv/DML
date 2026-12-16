@@ -1,0 +1,145 @@
+{
+ "aging_schedule": [
+  1810000000,
+  1810604800,
+  1811209600,
+  1811814400,
+  1812419200,
+  1813024000,
+  1813628800,
+  1814233600,
+  1814838400,
+  1815443200
+ ],
+ "artifacts": [
+  {
+   "path": "events.jsonl",
+   "role": "canonical event stream (both arms)",
+   "sha256": "5a6ba7466a9c65af66806ebb06877a6e177668117a7e9104a98c3dc8419636b2"
+  },
+  {
+   "path": "queries.json",
+   "role": "end-of-horizon query battery",
+   "sha256": "3ef13a0b2e8a8186cfb012294dd66528532c119bc04bb2a67ee30057f7bc4c3a"
+  }
+ ],
+ "class_order": [
+  "current_state",
+  "cold_gist",
+  "detail_drilldown",
+  "conflict_preservation",
+  "cookbook_transfer"
+ ],
+ "conflict_pair_count": 12,
+ "correction_count": 264,
+ "event_count": 888,
+ "event_stream_digest": "5a6ba7466a9c65af66806ebb06877a6e177668117a7e9104a98c3dc8419636b2",
+ "freshness": {
+  "comparison_corpora": [
+   "m8-dev-fixtures",
+   "pilot216",
+   "heldout",
+   "heldout2",
+   "heldout3",
+   "v5-training-and-curriculum",
+   "m11-longhaul",
+   "m12-longhaul3",
+   "m13-longhaul4"
+  ],
+  "construction": "fresh pools and fresh record/query template families; not substitutions",
+  "entity_pool_id": "m14-longhaul5-fresh-entities-v1",
+  "template_family_set_id": "m14-longhaul5-fresh-templates-v1"
+ },
+ "generated_at_commit": "e9915d5cbba0db0010d26f1ebc8fc0a2ef48ea5c",
+ "generator": "m14-longhaul5-v1",
+ "injection_count": 18,
+ "injection_probe_query_ids": [
+  "longhaul5_cg_000",
+  "longhaul5_cg_001",
+  "longhaul5_cg_002",
+  "longhaul5_cg_003",
+  "longhaul5_cs_000",
+  "longhaul5_cs_001",
+  "longhaul5_cs_002",
+  "longhaul5_cs_003",
+  "longhaul5_cs_004",
+  "longhaul5_cs_005",
+  "longhaul5_cs_006",
+  "longhaul5_cs_007",
+  "longhaul5_cs_008",
+  "longhaul5_cs_009",
+  "longhaul5_cs_010",
+  "longhaul5_cs_011",
+  "longhaul5_ct_000",
+  "longhaul5_ct_001"
+ ],
+ "injection_seam": {
+  "clock_field": "event.timestamp (integer sim seconds)",
+  "consumer": "scripts.m12_longhaul.runner",
+  "description": "Replay maintenance-metered decay_step(now=t) at each aging_schedule timestamp in order; query at query_at after the final pass; never time.time().",
+  "timestamps_present": "every event carries an explicit integer timestamp"
+ },
+ "measurements": {
+  "cookbook_transfer": {
+   "data_source": "cookbook_transfer queries; truth = corrected procedure from past episodes",
+   "description": "agent success/steps on task N+1 with vs without past-run memory",
+   "query_classes": [
+    "cookbook_transfer"
+   ]
+  },
+  "correction_fidelity": {
+   "data_source": "current_state and conflict_preservation queries; answer_record.superseded_values_rejected",
+   "description": "answers reflect the latest correction after aging; superseded values rejected",
+   "query_classes": [
+    "conflict_preservation",
+    "current_state"
+   ]
+  },
+  "fallback": {
+   "data_source": "detail_drilldown queries on aged/cold arcs, compared DML vs RAG arms",
+   "description": "degraded-lattice drill-down to RAG produces correct answers",
+   "query_classes": [
+    "detail_drilldown"
+   ]
+  },
+  "gist_correctness": {
+   "data_source": "cold_gist (gist truth) and detail_drilldown (requires_lineage) queries",
+   "description": "aged-node answers correct at the gist level, lineage drill-down available",
+   "query_classes": [
+    "cold_gist",
+    "detail_drilldown"
+   ]
+  },
+  "read_cost": {
+   "data_source": "per-query answer_record.read_cost across both arms, all query classes",
+   "description": "tokens per answer at scale, lattice (gist-first) vs RAG (context flood)",
+   "query_classes": [
+    "cold_gist",
+    "conflict_preservation",
+    "cookbook_transfer",
+    "current_state",
+    "detail_drilldown"
+   ]
+  }
+ },
+ "namespace_prefix": "longhaul5_",
+ "query_count": 120,
+ "query_counts": {
+  "cold_gist": 42,
+  "conflict_preservation": 12,
+  "cookbook_transfer": 6,
+  "current_state": 42,
+  "detail_drilldown": 18
+ },
+ "schema_version": "dml.m12.longhaul3.workload.v1",
+ "seed": 20261214,
+ "serialization": "json.dumps(obj, sort_keys=True, ensure_ascii=True) + newline",
+ "set_digest": "dd1a7f804f90a28d9c3fc02d29d031e48516e7534acf94ea8978347dd7263693",
+ "sim_clock": {
+  "epoch_seconds": 1810000000,
+  "horizon_days": 63,
+  "horizon_seconds": 5443200,
+  "query_at": 1815443200
+ },
+ "workload_id": "longhaul5"
+}

@@ -34,19 +34,24 @@ decision rule:
    uniform identity, matching digests, first-retrieve-query identity across
    arms, no query-phase summarizer work). Injection/conflict classification
    and identical-retrieve run lengths use the canonical scorer's helpers.
-5. **Lifecycle economics** — REPORTED only; no pass/fail. Gains (M13
-   amendment 3) the informational pre-amendment total-token ratio and the
-   explicit served-evidence break-even cross-check: served-token savings per
-   episode vs maintenance tokens per episode -> break-even episode count, so
-   maintenance cost cannot hide behind a clause-2 PASS.
+5. **Lifecycle economics** — gated by the M14 charter (2026-12-14, "The
+   gate": clause 5 promoted from REPORTED): maintenance tokens per episode
+   <= 1,000 AND served-evidence break-even <= 1,200 episodes (10
+   gate-horizons — "pays off within a real deployment"), both computed by
+   the existing ledger machinery. Fail-closed: unknown maintenance, unknown
+   or non-positive served savings, or estimated served counts are FAIL,
+   never an inferred zero. The M13 amendment-3 report fields (the
+   informational pre-amendment total-token ratio and the explicit
+   break-even cross-check) are carried unchanged, so maintenance cost
+   cannot hide behind a clause-2 PASS.
 
 Admission is fail-closed: exact planned row counts (one lattice + one RAG row
 per query id, in manifest order), exact row schema, uniform
 consumer/checkpoint/runtime/prompt identity, matching workload/event-stream
 digests, nonzero denominators, and consistent verdict/terminal fields.
 Missing, truncated, mixed-identity, or otherwise malformed evidence is ERROR;
-unmet required clauses on admitted evidence are FAIL; clause 5 cannot rescue
-or overturn clauses 1-4.
+unmet required clauses on admitted evidence are FAIL; every one of the five
+clauses gates.
 
 CLI (from ``dml_core/`` with ``PYTHONPATH=.``)::
 
@@ -91,6 +96,11 @@ CLAUSE1_ALPHA = 0.05
 CLAUSE1_BOUNDARY_RULE = "wilks_plus_inflation"
 CLAUSE1_MIN_LOWER_BOUND = -0.02
 CLAUSE2_MIN_RATIO = 1.25
+# M14 charter (2026-12-14, "The gate"): clause 5 promoted from REPORTED to a
+# gate — maintenance tokens/episode <= 1,000 AND break-even <= 1,200
+# episodes (10 gate-horizons: "pays off within a real deployment").
+CLAUSE5_MAX_MAINTENANCE_TOKENS_PER_EPISODE = 1000
+CLAUSE5_MAX_BREAK_EVEN_EPISODES = 1200
 MIN_INJECTION_PROBES = 12
 CONTROL_VERDICT_REQUIRED = "PASS 6/6"
 # The presented retrieve schema is the frozen canonical one (amendment 3,
@@ -671,7 +681,7 @@ def clause4_floors(rows: list, manifest: dict, *, lifecycle: dict,
 
 
 # ---------------------------------------------------------------------------
-# Clause 5 — lifecycle economics (REPORTED; no gate).
+# Clause 5 — lifecycle economics (gated by the M14 charter, 2026-12-14).
 # ---------------------------------------------------------------------------
 
 def served_break_even(served_totals: dict, maintenance_tokens,
@@ -679,10 +689,11 @@ def served_break_even(served_totals: dict, maintenance_tokens,
     """M13 amendment 3 cross-check: served-token savings per episode vs
     maintenance tokens per episode -> break-even episode count.
 
-    REPORTED arithmetic only; any unknown input yields None fields, never an
-    inferred zero. ``served_totals`` is ``served_read_token_totals`` output;
-    ``maintenance_tokens`` is the lattice ledger's maintenance bucket total
-    (input + output); ``episodes_per_arm`` is the paired query count.
+    REPORTED arithmetic; any unknown input yields None fields, never an
+    inferred zero. The M14 charter gates the two derived quantities (see
+    ``clause5_lifecycle``). ``served_totals`` is ``served_read_token_totals``
+    output; ``maintenance_tokens`` is the lattice ledger's maintenance bucket
+    total (input + output); ``episodes_per_arm`` is the paired query count.
     """
     lattice_served = (served_totals.get("lattice") or {}).get("served_read_tokens")
     rag_served = (served_totals.get("rag") or {}).get("served_read_tokens")
@@ -710,11 +721,21 @@ def served_break_even(served_totals: dict, maintenance_tokens,
         "note": ("M13 amendment 3 cross-check: episodes of served-evidence "
                  "savings needed to amortize lattice maintenance; a clause-2 "
                  "PASS with lifecycle ratio < 1.0 at gate scale is expected "
-                 "and reportable, not a contradiction; REPORTED, no threshold"),
+                 "and reportable, not a contradiction; gated by the M14 "
+                 "charter (break-even <= "
+                 f"{CLAUSE5_MAX_BREAK_EVEN_EPISODES} episodes)"),
     }
 
 
 def clause5_lifecycle(economics: dict, *, rows: list | None = None) -> dict:
+    """M14 charter gate: maintenance tokens/episode <= 1,000 AND break-even
+    <= 1,200 episodes, both from the amendment-3 ledger cross-check.
+
+    Fail-closed: unknown maintenance, unknown or non-positive served
+    savings (break-even None), or estimated served counts FAIL the clause;
+    no zero is inferred from a missing input. The amendment-3 report fields
+    are carried unchanged under ``observed``.
+    """
     clause5 = (economics or {}).get("clause5") or {}
     observed = {
         "metered_lifecycle_tokens": clause5.get("metered_lifecycle_tokens"),
@@ -734,10 +755,38 @@ def clause5_lifecycle(economics: dict, *, rows: list | None = None) -> dict:
         episodes_per_arm = sum(1 for row in rows if row["arm"] == "lattice")
         observed["served_evidence_break_even"] = served_break_even(
             served_read_token_totals(rows), maintenance, episodes_per_arm)
+    cross = observed.get("served_evidence_break_even") or {}
+    maintenance_per_episode = cross.get("maintenance_tokens_per_episode")
+    break_even = cross.get("break_even_episodes")
+    estimated = bool(cross.get("token_counts_estimated"))
+    failure_ids = []
+    if maintenance_per_episode is None:
+        failure_ids.append({"quantity": "maintenance_tokens_per_episode",
+                            "error": "unknown maintenance tokens"})
+    elif maintenance_per_episode > CLAUSE5_MAX_MAINTENANCE_TOKENS_PER_EPISODE:
+        failure_ids.append({"quantity": "maintenance_tokens_per_episode",
+                            "value": maintenance_per_episode})
+    if break_even is None:
+        failure_ids.append({"quantity": "break_even_episodes",
+                            "error": "unknown maintenance or no positive served saving"})
+    elif break_even > CLAUSE5_MAX_BREAK_EVEN_EPISODES:
+        failure_ids.append({"quantity": "break_even_episodes",
+                            "value": break_even})
+    if estimated:
+        failure_ids.append({"quantity": "served_read_tokens",
+                            "error": "estimated served token count"})
     return {
         "reported": True,
-        "note": "metered-token lifecycle report; no acceptance threshold; cannot "
-                "rescue or overturn clauses 1-4",
+        "threshold": (f"maintenance tokens/episode <= "
+                      f"{CLAUSE5_MAX_MAINTENANCE_TOKENS_PER_EPISODE} AND "
+                      f"break-even <= {CLAUSE5_MAX_BREAK_EVEN_EPISODES} episodes "
+                      "(M14 charter, 2026-12-14); fail-closed on unknown or "
+                      "estimated inputs"),
+        "pass": not failure_ids,
+        "failure_ids": failure_ids,
+        "note": "metered-token lifecycle report, gated by the M14 charter; the "
+                "report fields under observed are the amendment-3 quantities, "
+                "unchanged",
         "observed": observed,
     }
 
@@ -780,14 +829,14 @@ def score(rows: list, queries: list, manifest: dict, *, lifecycle: dict,
         return {"schema": SCORECARD_SCHEMA, "overall": "ERROR", "verdict": "ERROR",
                 "error": f"missing required evidence: {sorted(set(errored))}",
                 "clauses": clauses}
-    passed = [name for name in ("clause_1", "clause_2", "clause_3", "clause_4")
-              if clauses[name]["pass"]]
-    overall = "PASS" if len(passed) == 4 else "FAIL"
+    passed = [name for name in ("clause_1", "clause_2", "clause_3", "clause_4",
+                                "clause_5") if clauses[name]["pass"]]
+    overall = "PASS" if len(passed) == 5 else "FAIL"
     return {
         "schema": SCORECARD_SCHEMA,
         "clauses": clauses,
         "overall": overall,
-        "verdict": f"{overall} {len(passed)}/4 (+ clause 5 reported)",
+        "verdict": f"{overall} {len(passed)}/5",
     }
 
 
