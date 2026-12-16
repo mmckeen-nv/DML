@@ -64,3 +64,25 @@ the ordering invariant holds after the window (mini workload, trimmed
 schedule: 31 threshold crossings + 40 idle-batch compactions, 71 cold nodes,
 0 without gists); every ledger-receipted call is trigger-attributed with
 0 unknown-usage; the CLI flag is closed (`eager`|`lazy`).
+
+## The M11 instrument drives both policies (2026-12-16 follow-up)
+
+`scripts/m11_longhaul/runner.py` declares the same closed policy
+(`--compaction-policy {eager,lazy}`, `run(..., compaction_policy=...)`
+fails closed on undeclared values). Under lazy the runner drives the
+idle-batch window between the aging replay and the query phase on BOTH
+lattice arms (primary + cookbook ablation — identical semantics), with the
+window as its own lifecycle checkpoint (`002b-idle-batch`) so its cost is
+phase-attributed separately; the compaction evidence block (policy, window,
+ordering invariant, trigger attribution cross-checked against the metered
+ledger, fail-closed on divergence) lands in `summary.json`. The M11
+standards hold under lazy at the same aging schedule: gist 19/20,
+correction fidelity 18/18 + 18/18 superseded rejection, per-row verdict
+identity across all 88 rows. Measured maintenance drop on the M11 workload:
+parity on the instrument's receipted ingest path (write bucket is an
+architectural zero under both policies; lazy +2 coverage-closing calls);
+1.993× at the store-level gate geometry (590 -> 296 calls, 18,936 -> 9,500
+estimator tokens) and 2.047× where the ladder expresses — see
+`docs/m14-lazy-compaction-2026-12-14.md` and
+`docs/artifacts/m14-lazy-compaction-m11-instrument-2026-12-16.json`.
+Proofs: `dml_core/tests/test_m14_lazy_m11_instrument.py` (8 tests).

@@ -95,3 +95,44 @@ python -m pytest dml_core/tests/test_m14_lazy_compaction.py -q   # 15 tests
 Regression suites (eager byte-preserved): the M12 suites, the M11 suites,
 and the m8 transport-native battery all run under the default `eager`
 policy unchanged.
+
+## The M11 deterministic instrument under both policies (2026-12-16)
+
+The M11 runner (`scripts/m11_longhaul/runner.py`) now declares
+`--compaction-policy {eager,lazy}` (default `eager`; `run(...,
+compaction_policy=...)` fails closed on any undeclared value). Under lazy
+the runner invokes the idle-batch window (`idle_batch_window`) between the
+aging replay and the query phase on both lattice arms, probes the ordering
+invariant, and records the compaction evidence block in `summary.json`
+(policy, window, invariant, per-trigger attribution cross-checked against
+the metered ledger — a divergence fails the run closed). Artifact:
+`docs/artifacts/m14-lazy-compaction-m11-instrument-2026-12-16.json`. Proofs:
+`dml_core/tests/test_m14_lazy_m11_instrument.py` (8 tests).
+
+**The regression standard holds.** On the full sealed M11 workload (296
+events, 40 queries, the same 7-pass aging schedule, deterministic
+estimator double): lazy gist correctness **19/20** (14/14 cold gists served
+from gists), correction fidelity **18/18** with **18/18** superseded values
+rejected, gated verdicts PASS/PASS — identical to eager, with per-row
+verdict/answer/supersession identity across all 88 rows. The idle window
+compacted the 2 crossings the final pre-query pass never witnessed
+(`aging_threshold` 294 + `idle_batch` 2 = 296; ordering invariant holds:
+296 cold nodes, 0 without gists); the query phase made zero summarizer
+calls.
+
+**Maintenance tokens, measured on the M11 workload:**
+
+| Drive path | Geometry | Eager | Lazy | Factor |
+|---|---|---|---|---|
+| Instrument (receipted ingest; write bucket an architectural zero under both policies) | production (tau_s=0.1, K=4) | 294 calls / 9,436 est. tokens | 296 / 9,500 (+2 closing the coverage gap) | parity (1.0×) |
+| Store-level, write path active (the gate geometry: eager summarizes every event at ingest) | production (tau_s=0.1, K=4) | 590 / 18,936 (296 ingest + 294 aging) | 296 / 9,500 (294 aging + 2 idle) | **1.993×** |
+| Store-level, write path active | ladder-expressing (tau_s=0.5, K=4) | 606 / 19,508 | 296 / 9,500 | **2.047×** |
+
+The charter's ≥3.4× target is declared **at gate scale** (longhaul5: 3,406
+maintenance tokens/episode eager against the ≤1,000 clause-5 bar). The M11
+horizon — 7 aging passes over 42 days — expresses the write-path
+elimination in full and the ladder's first rung only; the gate horizon's
+many maintenance rounds per node are where the remaining factor binds.
+Whether the longhaul5 geometry expresses ≥3.4× is the gate's measurement
+(the live-station comparison runs in the integration step), never tuned
+here.
