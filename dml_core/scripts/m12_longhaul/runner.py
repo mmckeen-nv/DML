@@ -186,7 +186,21 @@ COMPACTION_POLICIES = (POLICY_EAGER, POLICY_LAZY)
 # identity (and launch.json) so every dispatch is attributable to its plan.
 SERVING_PLAN_V1 = "gist-first-v1"
 SERVING_PLAN_V2 = "gist-first-v2"
-SERVING_PLANS = (SERVING_PLAN_V1, SERVING_PLAN_V2)
+# M15 Track C (2026-12-16): ``gist-first-v3`` is v2 PLUS the declared
+# clause-2 trim — the detail_drilldown lineage leg is scoped to the query's
+# declared target_facts (sealed longhaul5 evidence: 279 of 310 lineage-served
+# records were sibling-entity bytes the policy never cited; every drilldown
+# win cited the history leg). See docs/m15-clause2-residual-2026-12-16.md.
+SERVING_PLAN_V3 = "gist-first-v3"
+SERVING_PLANS = (SERVING_PLAN_V1, SERVING_PLAN_V2, SERVING_PLAN_V3)
+
+#: M15 Track C: the lineage drill leg's declared scoping. ``all`` is the
+#: pre-v3 behavior (every served gist's lineage sources, byte-preserved);
+#: ``target_facts`` serves only lineage sources whose ``meta.claim_key`` is
+#: one of the query's declared target facts.
+LINEAGE_SCOPE_ALL = "all"
+LINEAGE_SCOPE_TARGET_FACTS = "target_facts"
+LINEAGE_SCOPES = (LINEAGE_SCOPE_ALL, LINEAGE_SCOPE_TARGET_FACTS)
 
 # Contract section 7.1: the exact episode-row field set (44 keys).
 RECORD_KEYS = (
@@ -911,30 +925,61 @@ class LatticeRetrieveBackend:
     in the backend-owned serving-level report envelope. ``gist-first-v1``
     (``co_serve=False``, the runner default) is the pre-Track-B behavior,
     byte-preserved; the active plan version is declared in the identity.
+
+    M15 Track C: ``gist-first-v3`` is v2 plus the declared clause-2 trim —
+    the detail_drilldown lineage leg serves only lineage sources whose
+    ``meta.claim_key`` is in the query's declared ``target_facts``
+    (sealed longhaul5 evidence: sibling-entity lineage records, 279 of 310
+    served, were never cited; every drilldown win cited the history leg).
+    The scoping is declared in the backend identity (``lineage_scope``) and
+    per lineage dispatch (``lineage_scope``/``scoped_out_ids``), and the
+    served-payload meter runs after the filter so the trim is metered
+    honestly. v1/v2 behavior is byte-preserved (the default is unchanged).
     """
 
     production_profile_id = PROFILE_ID
 
     def __init__(self, adapter, query: dict, *, served_meter=None,
-                 co_serve: bool = False) -> None:
+                 co_serve: bool = False,
+                 lineage_scope: str = LINEAGE_SCOPE_ALL) -> None:
+        if lineage_scope not in LINEAGE_SCOPES:
+            raise RunnerError(f"lineage scope admits only {LINEAGE_SCOPES!r}")
+        if lineage_scope != LINEAGE_SCOPE_ALL and not co_serve:
+            # gist-first-v3 is v2 plus the scoped lineage leg; a scoped leg
+            # without the v2 annotation is not a declared plan.
+            raise RunnerError("target-fact lineage scoping requires the "
+                              "gist-first-v2 co-serve annotation (v3 = v2 + trim)")
+        if (lineage_scope == LINEAGE_SCOPE_TARGET_FACTS
+                and query.get("class") == "detail_drilldown"
+                and not query.get("target_facts")):
+            # The scoped leg would silently serve nothing; a drilldown query
+            # without declared target facts is a workload defect, not a plan.
+            raise RunnerError("gist-first-v3 detail_drilldown query lacks "
+                              "declared target_facts")
         self._adapter = adapter
         self._query = query
         self._served_meter = _normalize_served_meter(served_meter)
         self._co_serve = bool(co_serve)
+        self._lineage_scope = lineage_scope
         self.dispatches: list[dict] = []
         self.identity = {
             "kind": "dml_lattice_gist_first",
             "embedding_identity": m11.EMBEDDING_IDENTITY,
             "retrieval": "gist_first_with_declared_lineage_drilldown",
             # M14 Track B, declared as a backend property (not schema).
-            "serving_plan": (SERVING_PLAN_V2 if self._co_serve
-                             else SERVING_PLAN_V1),
+            "serving_plan": (SERVING_PLAN_V3
+                             if self._lineage_scope == LINEAGE_SCOPE_TARGET_FACTS
+                             else (SERVING_PLAN_V2 if self._co_serve
+                                   else SERVING_PLAN_V1)),
             "co_serving": ("lineage_source_on_incomplete_canonical_coverage"
                            if self._co_serve else "off"),
             # Serves the full presented schema maximum; no clamp (the lattice
             # store has no frozen top_k limit of its own).
             "top_k_cap": PRESENTED_TOP_K_CAP,
         }
+        if self._lineage_scope != LINEAGE_SCOPE_ALL:
+            # M15 Track C: additive declaration; v1/v2 identities unchanged.
+            self.identity["lineage_scope"] = self._lineage_scope
 
     def _lineage_leaves(self, item_id, *, scope: dict, _seen=None) -> list:
         """The level-0 lineage leaves of a gist, scope-checked at every hop.
@@ -1152,17 +1197,26 @@ class LatticeRetrieveBackend:
             merged.extend(history_items)
             summary_chars = self._adapter._context_summary_chars()
             lineage_entries = []
+            scoped_out_ids: list[str] = []
+            target_facts = set(self._query.get("target_facts") or [])
             for entry in ((primary.get("serving") or {}).get("items") or []):
                 if entry.get("serving") != "gist":
                     continue
                 sources = self._adapter.store.lineage_drilldown(entry["id"], **scope)
                 for source in sources:
                     record = _item_to_entry(source, summary_chars=summary_chars)
+                    if (self._lineage_scope == LINEAGE_SCOPE_TARGET_FACTS
+                            and record["meta"].get("claim_key") not in target_facts):
+                        # M15 Track C (gist-first-v3): sibling-entity lineage
+                        # bytes are never cited (sealed longhaul5 evidence);
+                        # the trim is declared per dispatch, never silent.
+                        scoped_out_ids.append(record["id"])
+                        continue
                     if record["id"] in seen:
                         continue
                     seen.add(record["id"])
                     lineage_entries.append(record)
-            self.dispatches.append({
+            lineage_dispatch = {
                 "via": "lineage", "query": None, "requested_top_k": None,
                 "top_k": None,
                 "items": [entry["id"] for entry in lineage_entries],
@@ -1173,7 +1227,12 @@ class LatticeRetrieveBackend:
                     "drilldown_tokens": None, "token_counts_estimated": True,
                 },
                 **_meter_served_payload(lineage_entries, self._served_meter),
-            })
+            }
+            if self._lineage_scope != LINEAGE_SCOPE_ALL:
+                # Additive declaration under gist-first-v3 only.
+                lineage_dispatch["lineage_scope"] = self._lineage_scope
+                lineage_dispatch["scoped_out_ids"] = scoped_out_ids
+            self.dispatches.append(lineage_dispatch)
             merged.extend(lineage_entries)
         report = dict(primary)
         report["items"] = merged
@@ -1535,8 +1594,10 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
     annotation, no ``co_served`` dispatch field, no co-serve append.
     ``gist-first-v2`` is the thrift plan: canonical-coverage sufficiency
     metadata per served gist plus same-dispatch lineage co-serving on
-    incomplete coverage. The active version is declared in the backend
-    identity of every lattice row.
+    incomplete coverage. ``gist-first-v3`` (M15 Track C) is v2 plus the
+    declared clause-2 trim: the detail_drilldown lineage leg is scoped to
+    the query's declared ``target_facts``. The active version is declared
+    in the backend identity of every lattice row.
     """
     lifecycle_reader = lifecycle_reader or _default_lifecycle_reader
     zero_lifecycle = zero_lifecycle or _default_zero_lifecycle
@@ -1622,7 +1683,10 @@ def run_policy_matrix(events: list, queries: list, manifest: dict, *,
                     if arm == ARM_LATTICE:
                         backend = LatticeRetrieveBackend(
                             lattice, query, served_meter=served_meter,
-                            co_serve=serving_plan == SERVING_PLAN_V2)
+                            co_serve=serving_plan in (SERVING_PLAN_V2, SERVING_PLAN_V3),
+                            lineage_scope=(LINEAGE_SCOPE_TARGET_FACTS
+                                           if serving_plan == SERVING_PLAN_V3
+                                           else LINEAGE_SCOPE_ALL))
                         observations = lattice_inventory
                         identity_for_row = summarizer_identity
                         ingestion = dict(lattice_ingest)
@@ -2190,10 +2254,12 @@ def main(argv=None, *, consumer=None, summarizer=None, clock=time.monotonic,
                              "threshold-crossing + idle-batch compaction)")
     parser.add_argument("--serving-plan", default=SERVING_PLAN_V1,
                         help="lattice serving plan: gist-first-v1 (default, the "
-                             "pre-Track-B plan — sealed-evidence reproducible) or "
+                             "pre-Track-B plan — sealed-evidence reproducible), "
                              "gist-first-v2 (M14 Track B thrift: canonical-coverage "
                              "sufficiency metadata + same-dispatch lineage "
-                             "co-serving on incomplete coverage)")
+                             "co-serving on incomplete coverage), or gist-first-v3 "
+                             "(M15 Track C: v2 plus the target-fact-scoped "
+                             "detail_drilldown lineage leg)")
     args = parser.parse_args(argv)
 
     try:

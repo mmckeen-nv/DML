@@ -1995,3 +1995,174 @@ def test_co_serve_budgeted_within_top_k_drops_tail():
                                         top_k=10, as_of=0.0, **THRIFT_SCOPE)
     assert [item["id"] for item in report2["items"]] == ["42", "77", "78", "13"]
     assert backend2.dispatches[0]["co_served"]["dropped_ids"] == []
+
+
+# ---------------------------------------------------------------------------
+# M15 Track C (2026-12-16): gist-first-v3 — the clause-2 lineage-leg trim.
+#
+# Sealed longhaul5 evidence (docs/m15-clause2-residual-2026-12-16.md): the
+# detail_drilldown drill plan's lineage leg served 310 level-0 records
+# (7,689 metered served tokens, 31% of the lattice arm's clause-2 total);
+# 279 were sibling-entity records whose claim_key is outside the query's
+# declared target_facts, and ZERO lineage-served record was cited in any of
+# the 18 drilldown episodes (every win cited the history leg). gist-first-v3
+# is v2 plus the declared trim: the lineage leg serves only sources whose
+# meta.claim_key is in the query's declared target_facts. v1/v2 stay
+# byte-preserved.
+# ---------------------------------------------------------------------------
+
+
+def _v3_drill_adapter(*, lineage):
+    """A drill-class double: one gist-topped primary plan over ``lineage``.
+
+    The gist text is the canonical terminal statement of the target fact's
+    current tip, so the v2 co-serve path stays inert (complete coverage) and
+    the drill legs are the only fan-out — the trim is exercised in
+    isolation."""
+    items = [{"id": "42",
+              "text": "The hotline project 0 project phase is construction."}]
+    serving_items = [{"id": 42, "level": 4, "serving": "gist",
+                      "source_ids": [int(source.id) for source in lineage]}]
+    return _ThriftAdapter(items, serving_items, {42: list(lineage)})
+
+
+def _v3_backend(adapter):
+    return runner.LatticeRetrieveBackend(
+        adapter, {"class": "detail_drilldown", "target_facts": [THRIFT_FACT]},
+        served_meter=THRIFT_METER, co_serve=True,
+        lineage_scope=runner.LINEAGE_SCOPE_TARGET_FACTS)
+
+
+def test_v3_lineage_leg_scoped_to_target_facts():
+    """The v3 trim: only lineage sources whose claim_key is a declared
+    target fact are served; the scoped-out sibling ids are declared on the
+    dispatch; the served-payload meter covers exactly the trimmed payload."""
+    lineage = [_thrift_leaf(11, "planning", version=1),
+               _thrift_leaf(12, "fog-masked", version=1, key="sibling_entity_phase"),
+               _thrift_leaf(13, "construction", version=3)]
+    adapter = _v3_drill_adapter(lineage=lineage)
+    backend = _v3_backend(adapter)
+    report = _thrift_retrieve(backend)
+    by_via = {d["via"]: d for d in backend.dispatches}
+    assert set(by_via) == {"primary", "history", "lineage"}
+    lineage_dispatch = by_via["lineage"]
+    # Only the in-target sources (claim_key == THRIFT_FACT) are served.
+    assert lineage_dispatch["items"] == ["11", "13"]
+    assert lineage_dispatch["lineage_scope"] == "target_facts"
+    assert lineage_dispatch["scoped_out_ids"] == ["12"]
+    # Metering is exact over the trimmed payload (metered after the filter).
+    expected_payload = runner.SERVED_PAYLOAD_JOINER.join(
+        [lineage[0].text, lineage[2].text])
+    assert lineage_dispatch["served_tokens"] == len(expected_payload.split())
+    assert lineage_dispatch["served_payload_sha256"] == hashlib.sha256(
+        expected_payload.encode("utf-8")).hexdigest()
+    # The merged presentation carries the in-target sources only.
+    lineage_ids = [item["id"] for item in report["items"]]
+    assert "12" not in lineage_ids
+    assert {"11", "13"} <= set(lineage_ids)
+    # The history leg is untouched by the trim.
+    assert "lineage_scope" not in by_via["history"]
+    assert "lineage_scope" not in by_via["primary"]
+    # The plan is declared in the backend identity.
+    assert backend.identity["serving_plan"] == runner.SERVING_PLAN_V3
+    assert backend.identity["lineage_scope"] == "target_facts"
+
+
+def test_v3_unscoped_plans_byte_preserved():
+    """v1/v2 keep the pre-v3 lineage leg: every lineage source served, no
+    lineage_scope/scoped_out_ids declaration anywhere."""
+    lineage = [_thrift_leaf(11, "construction", version=3),
+               _thrift_leaf(12, "fog-masked", version=1, key="sibling_entity_phase")]
+    for plan, co_serve in ((runner.SERVING_PLAN_V1, False),
+                           (runner.SERVING_PLAN_V2, True)):
+        adapter = _v3_drill_adapter(lineage=lineage)
+        backend = runner.LatticeRetrieveBackend(
+            adapter, {"class": "detail_drilldown", "target_facts": [THRIFT_FACT]},
+            served_meter=THRIFT_METER, co_serve=co_serve)
+        _thrift_retrieve(backend)
+        by_via = {d["via"]: d for d in backend.dispatches}
+        assert by_via["lineage"]["items"] == ["11", "12"]
+        for dispatch in backend.dispatches:
+            assert "lineage_scope" not in dispatch
+            assert "scoped_out_ids" not in dispatch
+        assert backend.identity["serving_plan"] == plan
+        assert "lineage_scope" not in backend.identity
+
+
+def test_v3_plan_composition_fail_closed():
+    """The v3 seams fail closed: unknown lineage scopes, a scoped leg
+    without the v2 annotation (not a declared plan), and a drilldown query
+    without declared target_facts (a workload defect, never silent)."""
+    adapter = _v3_drill_adapter(lineage=[_thrift_leaf(11, "construction", version=3)])
+    query = {"class": "detail_drilldown", "target_facts": [THRIFT_FACT]}
+    with pytest.raises(runner.RunnerError, match="lineage scope"):
+        runner.LatticeRetrieveBackend(adapter, query, lineage_scope="relevant-ish")
+    with pytest.raises(runner.RunnerError, match="requires"):
+        runner.LatticeRetrieveBackend(adapter, query, co_serve=False,
+                                      lineage_scope="target_facts")
+    with pytest.raises(runner.RunnerError, match="target_facts"):
+        runner.LatticeRetrieveBackend(
+            adapter, {"class": "detail_drilldown", "target_facts": []},
+            co_serve=True, lineage_scope="target_facts")
+    # A keyless lineage source is scoped out under v3 (declared, never
+    # inferred as relevant).
+    keyless = _ThriftItem(19, "A record with no claim key.", level=0, meta={})
+    adapter2 = _v3_drill_adapter(
+        lineage=[_thrift_leaf(11, "construction", version=3), keyless])
+    backend = _v3_backend(adapter2)
+    _thrift_retrieve(backend)
+    lineage_dispatch = {d["via"]: d for d in backend.dispatches}["lineage"]
+    assert lineage_dispatch["items"] == ["11"]
+    assert lineage_dispatch["scoped_out_ids"] == ["19"]
+
+
+def test_v3_matrix_holds_correctness_and_trims(mini_workload, tmp_path):
+    """Matrix level, gist-first-v3 vs v2 on the same mini workload: the
+    drilldown rows keep their v2 verdicts and answers byte-exactly (the
+    mini drilldown wins cite the history leg, exactly the sealed longhaul5
+    pattern), the lineage leg serves strictly fewer metered tokens, every
+    served lineage record's claim_key is a declared target fact, non-drill
+    lattice rows are byte-identical modulo the declared plan identity, and
+    the matrix declares the plan."""
+    v2 = run_mini(mini_workload, tmp_path / "v2", serving_plan=runner.SERVING_PLAN_V2)
+    v3 = run_mini(mini_workload, tmp_path / "v3", serving_plan=runner.SERVING_PLAN_V3)
+    assert v3["serving_plan"] == runner.SERVING_PLAN_V3
+    events, queries, _manifest, _ = runner.load_workload(mini_workload)
+    fact_by_event_id = {index: event["fact_key"] for index, event in enumerate(events)}
+    v2_rows = {(r["query_id"], r["arm"]): r for r in v2["rows"]}
+    trimmed = 0
+    for row in v3["rows"]:
+        if row["arm"] != "lattice":
+            continue
+        assert row["backend"]["serving_plan"] == runner.SERVING_PLAN_V3
+        assert row["backend"]["lineage_scope"] == "target_facts"
+        peer = v2_rows[(row["query_id"], row["arm"])]
+        if row["class"] != "detail_drilldown":
+            # Untouched classes: identical except the declared plan identity.
+            assert {k: v for k, v in row.items() if k != "backend"} == \
+                {k: v for k, v in peer.items() if k != "backend"}
+            continue
+        # Correctness held: same verdict, byte-identical answer.
+        assert row["verdict"] == "valid_cited_final", row["query_id"]
+        assert row["verdict"] == peer["verdict"]
+        assert json.dumps(row["answer"], sort_keys=True) == \
+            json.dumps(peer["answer"], sort_keys=True)
+        v2_lineage = [d for d in peer["retrievals"] if d["via"] == "lineage"]
+        v3_lineage = [d for d in row["retrievals"] if d["via"] == "lineage"]
+        assert len(v2_lineage) == len(v3_lineage)
+        for before, after in zip(v2_lineage, v3_lineage):
+            assert after["lineage_scope"] == "target_facts"
+            assert "lineage_scope" not in before
+            # Every served lineage record's claim_key is a declared target
+            # fact; every scoped-out record is not.
+            target_facts = next(q["target_facts"] for q in queries
+                                if q["query_id"] == row["query_id"])
+            assert all(fact_by_event_id[int(i)] in target_facts
+                       for i in after["items"])
+            assert set(after["items"]) | set(after["scoped_out_ids"]) \
+                == set(before["items"])
+            assert all(fact_by_event_id[int(i)] not in target_facts
+                       for i in after["scoped_out_ids"])
+            assert after["served_tokens"] <= before["served_tokens"]
+            trimmed += before["served_tokens"] - after["served_tokens"]
+    assert trimmed > 0
