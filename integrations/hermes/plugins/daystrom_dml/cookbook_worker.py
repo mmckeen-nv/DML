@@ -69,9 +69,13 @@ _DEFAULT_BACKOFF_RANGE = (90.0, 150.0)
 _OPENAI_MAX_OUTPUT_TOKENS = 2048
 
 #: v2 of the cookbook distillation prompt — the M13/v3 canonical-preservation
-#: lesson applied to recipe distillation: exact commands, paths, identifiers
-#: and values from the source events are canonical and must be copied
-#: character for character (verbatim and terminal), never paraphrased.
+#: lesson applied to recipe distillation plus the M16 amendment-2 recipe
+#: schema: a first-class GOTCHAS section (failures are as load-bearing as
+#: successes — a blocked/failed call is gotcha material, never noise) and a
+#: Domain / Application header, organized per application domain.
+#: Exact commands, paths, identifiers and values from the source events are
+#: canonical and must be copied character for character (verbatim and
+#: terminal), never paraphrased.
 #: Everything up to the ``Events:`` marker is the pinned template; the event
 #: lines are appended verbatim by ``build_cookbook_prompt``.
 COOKBOOK_PROMPT_TEMPLATE_V2 = textwrap.dedent("""\
@@ -87,14 +91,18 @@ COOKBOOK_PROMPT_TEMPLATE_V2 = textwrap.dedent("""\
       paraphrases a command or path is a failure, not a summary.
     - Keep a canonical statement terminal: after copying an exact command, path, or
       value, do not append extra words to that line; commentary goes on its own line.
+    - Extract BOTH paths: every success lands in Worked (what worked, when to reuse
+      it, exact command/path verbatim); every failure or blocked call lands in
+      Gotchas (what failed, why, and the don't-do) — a failed or blocked tool call
+      is gotcha material, never noise to drop.
+    - The recipe is advisory, not a rule: phrase reuse guidance as recommendations,
+      never obligations.
     - Prefer concise operational guidance over narrative.
-    - If a command worked, say what worked and when to reuse it.
-    - If a command/tool failed or was blocked, say why and what to try next.
     - Output Markdown only with these sections:
       # Tool Cookbook
-      ## Situation
+      ## Domain / Application
       ## Worked
-      ## Failed / Blocked
+      ## Gotchas
       ## Reuse Next Time
       ## Evidence Event IDs
 
@@ -102,6 +110,162 @@ COOKBOOK_PROMPT_TEMPLATE_V2 = textwrap.dedent("""\
 COOKBOOK_PROMPT_TEMPLATE_SHA256 = hashlib.sha256(
     COOKBOOK_PROMPT_TEMPLATE_V2.encode("utf-8")
 ).hexdigest()
+
+#: Merge variant (M16 charter amendments 1-2): distillation CONSOLIDATES new
+#: events into an existing same-family recipe instead of forking a duplicate,
+#: and new failures merge into the existing recipe's Gotchas section — the
+#: merge rule applies to gotchas exactly as to worked steps. The output
+#: replaces the existing recipe (the new record supersedes it); the
+#: canonical-preservation contract is identical to the fresh template.
+COOKBOOK_MERGE_PROMPT_TEMPLATE_V2 = textwrap.dedent("""\
+    You are the local Daystrom DML cookbook worker. Merge new agent tool-call
+    outcome events into an EXISTING cookbook recipe for the same task family.
+    Consolidate — do not fork: the output is ONE updated recipe that replaces
+    the existing one.
+
+    Rules:
+    - Do not include secrets, tokens, API keys, raw logs, embeddings, or transcript wrappers.
+    - Canonical preservation (non-negotiable): every command, file path, identifier,
+      URL, flag, and value that appears in the existing recipe or the new events is
+      canonical. Copy each one character for character, exactly as written — never
+      rephrase, normalize, recapitalize, reorder, abbreviate, or drop it. A recipe
+      that paraphrases a command or path is a failure, not a summary.
+    - Keep a canonical statement terminal: after copying an exact command, path, or
+      value, do not append extra words to that line; commentary goes on its own line.
+    - Merge BOTH paths: new successes merge into Worked; new failures and blocked
+      calls merge into the existing recipe's Gotchas (what failed, why, and the
+      don't-do) — a failed or blocked tool call is gotcha material, never noise to
+      drop. Keep the existing recipe's still-valid worked steps AND gotchas.
+    - Drop a step or gotcha only when a new event contradicts it, and say so in one line.
+    - The recipe is advisory, not a rule: phrase reuse guidance as recommendations,
+      never obligations.
+    - Prefer concise operational guidance over narrative.
+    - Output Markdown only with these sections:
+      # Tool Cookbook
+      ## Domain / Application
+      ## Worked
+      ## Gotchas
+      ## Reuse Next Time
+      ## Evidence Event IDs
+    - The Evidence Event IDs section must list every evidence event id — the
+      existing recipe's ids and the new events' ids.
+
+    Existing recipe:
+    <<<RECIPE
+    {recipe}
+    RECIPE
+
+    New events:""")
+COOKBOOK_MERGE_PROMPT_TEMPLATE_SHA256 = hashlib.sha256(
+    COOKBOOK_MERGE_PROMPT_TEMPLATE_V2.encode("utf-8")
+).hexdigest()
+
+# ---------------------------------------------------------------------------
+# Reinforcement bookkeeping (M16 charter amendment 1): cookbooks are
+# REINFORCING and ADVISORY. Salience increments per verified reuse and decays
+# on failed/stale reuse; repetition during distillation consolidates.
+# ---------------------------------------------------------------------------
+CONFIDENCE_INITIAL = 0.5
+CONFIDENCE_INCREMENT = 0.1
+CONFIDENCE_DECAY = 0.15
+CONFIDENCE_MIN = 0.05
+CONFIDENCE_MAX = 0.99
+RECIPE_ROLE_ADVISORY = "advisory"
+
+_COMMAND_TOKEN_RE = re.compile(r"command=([^\s.,]+)")
+
+
+def task_family_key(events: Iterable[Dict[str, Any]]) -> str:
+    """Deterministic task-family key for a distillation batch.
+
+    Families are keyed on tool name plus the first command token when the
+    event text carries one (``terminal:pytest``); a heterogeneous batch gets a
+    content-hashed ``mixed:`` key so identical batch shapes consolidate.
+    """
+    families = set()
+    for event in events:
+        tool = str(event.get("tool_name") or "unknown").strip() or "unknown"
+        match = _COMMAND_TOKEN_RE.search(str(event.get("text") or ""))
+        families.add(f"{tool}:{match.group(1)}" if match else tool)
+    if len(families) == 1:
+        return next(iter(families))
+    digest = hashlib.sha256("\n".join(sorted(families)).encode("utf-8")).hexdigest()[:12]
+    return f"mixed:{digest}"
+
+
+def recipe_id(item: Dict[str, Any]) -> str:
+    raw = str(item.get("id") or "")
+    if raw:
+        return raw
+    return hashlib.sha256(str(item.get("text") or "").encode("utf-8", errors="ignore")).hexdigest()[:16]
+
+
+def superseded_recipe_ids(items: Iterable[Dict[str, Any]]) -> set:
+    superseded = set()
+    for item in items:
+        meta = item_meta(item)
+        if meta.get("memory_class") != "tool_cookbook_recipe":
+            continue
+        ids = meta.get("supersedes_recipe_ids")
+        if isinstance(ids, list):
+            superseded.update(str(x) for x in ids if x)
+    return superseded
+
+
+def active_recipes(items: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Recipes not superseded by a consolidation — at most one per family."""
+    superseded = superseded_recipe_ids(items)
+    return [
+        item for item in items
+        if item_meta(item).get("memory_class") == "tool_cookbook_recipe"
+        and recipe_id(item) not in superseded
+    ]
+
+
+def latest_family_recipe(items: Iterable[Dict[str, Any]], family: str) -> Optional[Dict[str, Any]]:
+    """The newest active recipe carrying ``task_family == family``, if any."""
+    best: Optional[Dict[str, Any]] = None
+    best_ts = -1.0
+    for item in active_recipes(items):
+        meta = item_meta(item)
+        if meta.get("task_family") != family:
+            continue
+        try:
+            ts = float(meta.get("created_at") or 0)
+        except (TypeError, ValueError):
+            ts = 0.0
+        if ts >= best_ts:
+            best, best_ts = item, ts
+    return best
+
+
+def apply_reuse_feedback(meta: Dict[str, Any], *, success: bool, when: Optional[int] = None) -> Dict[str, Any]:
+    """Reinforcement update for one receipted reuse of a recipe (amendment 1).
+
+    A verified reuse (the reuse run completed with the recipe in its retrieval
+    set) increments salience; a failed/stale reuse decays it. Pure function —
+    persistence is the caller's concern (Track C applies this per reuse run).
+    """
+    updated = dict(meta)
+    at = int(when if when is not None else time.time())
+    reuse_count = int(updated.get("reuse_count") or 0)
+    failed_count = int(updated.get("failed_reuse_count") or 0)
+    try:
+        confidence = float(updated.get("confidence", CONFIDENCE_INITIAL))
+    except (TypeError, ValueError):
+        confidence = CONFIDENCE_INITIAL
+    if success:
+        reuse_count += 1
+        confidence = min(CONFIDENCE_MAX, confidence + CONFIDENCE_INCREMENT)
+        updated["last_verified_reuse_at"] = at
+    else:
+        failed_count += 1
+        confidence = max(CONFIDENCE_MIN, confidence - CONFIDENCE_DECAY)
+        updated["last_failed_reuse_at"] = at
+    updated["reuse_count"] = reuse_count
+    updated["failed_reuse_count"] = failed_count
+    updated["confidence"] = round(confidence, 4)
+    return updated
 
 # ---------------------------------------------------------------------------
 # Metering — m12_metering attribution shape, mirrored (never imported).
@@ -208,6 +372,9 @@ def record_distillation_call(
     event_count: int,
     dry_run: bool,
     error: Optional[str] = None,
+    prompt_template_sha256: str = COOKBOOK_PROMPT_TEMPLATE_SHA256,
+    task_family: Optional[str] = None,
+    distillation_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Record one distillation call as write-side maintenance.
 
@@ -225,13 +392,17 @@ def record_distillation_call(
         "dry_run": bool(dry_run),
         "backend": backend,
         "model_id": model,
-        "prompt_template_sha256": COOKBOOK_PROMPT_TEMPLATE_SHA256,
+        "prompt_template_sha256": prompt_template_sha256,
         "input_tokens": usage.get("input_tokens") if usage else None,
         "output_tokens": usage.get("output_tokens") if usage else None,
         "usage_source": usage.get("usage_source") if usage else USAGE_SOURCE_UNKNOWN,
         "event_count": event_count,
         "source_event_ids": [str(eid) for eid in source_event_ids],
     }
+    if task_family:
+        row["task_family"] = task_family
+    if distillation_mode:
+        row["distillation_mode"] = distillation_mode
     if error:
         row["error"] = clean_text(error, 300)
     log_path = storage_dir / METERING_LOG_FILENAME
@@ -372,6 +543,19 @@ def build_cookbook_prompt(events: List[Dict[str, Any]]) -> str:
         )
     return f"{COOKBOOK_PROMPT_TEMPLATE_V2}\n{chr(10).join(event_lines)}"
 
+def build_cookbook_merge_prompt(existing_recipe: str, events: List[Dict[str, Any]]) -> str:
+    """Merge prompt (amendment 1): consolidate new events into the recipe."""
+    event_lines = []
+    for idx, event in enumerate(events, 1):
+        duration = event.get("duration")
+        dur = f", duration={duration}s" if duration is not None else ""
+        event_lines.append(
+            f"{idx}. id={event['event_id']} tool={event.get('tool_name') or 'unknown'} "
+            f"outcome={event.get('outcome') or 'unknown'}{dur}\n   {event['text']}"
+        )
+    template = COOKBOOK_MERGE_PROMPT_TEMPLATE_V2.replace("{recipe}", existing_recipe.strip())
+    return f"{template}\n{chr(10).join(event_lines)}"
+
 # ---------------------------------------------------------------------------
 # Backends.
 # ---------------------------------------------------------------------------
@@ -456,6 +640,55 @@ def call_openai(
         raise RuntimeError("OpenAI-compatible cookbook model returned an empty response")
     return text
 
+def build_recipe_meta(
+    *,
+    source_event_ids: List[str],
+    model: str,
+    backend: str,
+    task_family: Optional[str],
+    distillation_mode: str,
+    supersedes_recipe_ids: Optional[List[str]],
+    reuse_count: int,
+    failed_reuse_count: int,
+    confidence: float,
+    consolidation_count: int,
+    last_verified_reuse_at: Optional[int] = None,
+    last_failed_reuse_at: Optional[int] = None,
+) -> Dict[str, Any]:
+    """The stored recipe meta — the amendment-1/2 recipe schema."""
+    meta: Dict[str, Any] = {
+        "source": "hermes-tool-cookbook-worker",
+        "phase": "cookbook-distillation",
+        "memory_class": "tool_cookbook_recipe",
+        "source_event_ids": list(source_event_ids),
+        "summary_source": "ollama_cookbook_worker_v1",
+        "cookbook_model": model,
+        "cookbook_backend": backend,
+        "cookbook_prompt_template_sha256": (
+            COOKBOOK_MERGE_PROMPT_TEMPLATE_SHA256 if distillation_mode == "merge"
+            else COOKBOOK_PROMPT_TEMPLATE_SHA256
+        ),
+        # Amendment 1: reinforcing, advisory recipe metadata.
+        # Amendment 2: domain-organized book of knowledge — the menu fields
+        # (domain, confidence, reuse_count) support menu-not-flood retrieval.
+        "recipe_role": RECIPE_ROLE_ADVISORY,
+        "domain": task_family,
+        "task_family": task_family,
+        "distillation_mode": distillation_mode,
+        "supersedes_recipe_ids": list(supersedes_recipe_ids or []),
+        "reuse_count": int(reuse_count),
+        "failed_reuse_count": int(failed_reuse_count),
+        "confidence": float(confidence),
+        "consolidation_count": int(consolidation_count),
+        "created_at": int(time.time()),
+    }
+    if last_verified_reuse_at is not None:
+        meta["last_verified_reuse_at"] = int(last_verified_reuse_at)
+    if last_failed_reuse_at is not None:
+        meta["last_failed_reuse_at"] = int(last_failed_reuse_at)
+    return meta
+
+
 def ingest_cookbook(
     cookbook: str,
     *,
@@ -469,18 +702,30 @@ def ingest_cookbook(
     model: str,
     backend: str = _DEFAULT_BACKEND,
     timeout: float = 60.0,
+    task_family: Optional[str] = None,
+    distillation_mode: str = "fresh",
+    supersedes_recipe_ids: Optional[List[str]] = None,
+    reuse_count: int = 0,
+    failed_reuse_count: int = 0,
+    confidence: float = CONFIDENCE_INITIAL,
+    consolidation_count: int = 0,
+    last_verified_reuse_at: Optional[int] = None,
+    last_failed_reuse_at: Optional[int] = None,
 ) -> None:
-    meta = {
-        "source": "hermes-tool-cookbook-worker",
-        "phase": "cookbook-distillation",
-        "memory_class": "tool_cookbook_recipe",
-        "source_event_ids": source_event_ids,
-        "summary_source": "ollama_cookbook_worker_v1",
-        "cookbook_model": model,
-        "cookbook_backend": backend,
-        "cookbook_prompt_template_sha256": COOKBOOK_PROMPT_TEMPLATE_SHA256,
-        "created_at": int(time.time()),
-    }
+    meta = build_recipe_meta(
+        source_event_ids=source_event_ids,
+        model=model,
+        backend=backend,
+        task_family=task_family,
+        distillation_mode=distillation_mode,
+        supersedes_recipe_ids=supersedes_recipe_ids,
+        reuse_count=reuse_count,
+        failed_reuse_count=failed_reuse_count,
+        confidence=confidence,
+        consolidation_count=consolidation_count,
+        last_verified_reuse_at=last_verified_reuse_at,
+        last_failed_reuse_at=last_failed_reuse_at,
+    )
     cmd = [
         str(launcher),
         "--no-require-gpu",
@@ -528,8 +773,48 @@ def run_worker(
     events = pending_tool_events(items, limit=limit)
     if len(events) < min_events:
         return {"ok": True, "distilled": False, "reason": "not_enough_events", "pending_events": len(events)}
-    prompt = build_cookbook_prompt(events)
-    source_ids = [event["event_id"] for event in events]
+
+    # Amendment 1: consolidation. New events of the same task family merge
+    # into the existing active recipe (repetition consolidates) instead of
+    # forking a duplicate; the merged recipe supersedes its base.
+    family = task_family_key(events)
+    base = latest_family_recipe(items, family)
+    new_ids = [event["event_id"] for event in events]
+    if base is not None:
+        base_meta = item_meta(base)
+        base_text = str(base.get("text") or "")
+        prompt = build_cookbook_merge_prompt(base_text, events)
+        distillation_mode = "merge"
+        template_sha = COOKBOOK_MERGE_PROMPT_TEMPLATE_SHA256
+        prior_ids = [str(x) for x in base_meta.get("source_event_ids") or [] if x]
+        source_ids = prior_ids + [eid for eid in new_ids if eid not in prior_ids]
+        try:
+            base_confidence = float(base_meta.get("confidence", CONFIDENCE_INITIAL))
+        except (TypeError, ValueError):
+            base_confidence = CONFIDENCE_INITIAL
+        reinforcement = {
+            "reuse_count": int(base_meta.get("reuse_count") or 0),
+            "failed_reuse_count": int(base_meta.get("failed_reuse_count") or 0),
+            "confidence": round(min(CONFIDENCE_MAX, base_confidence + CONFIDENCE_INCREMENT), 4),
+            "consolidation_count": int(base_meta.get("consolidation_count") or 0) + 1,
+            "supersedes_recipe_ids": [recipe_id(base)],
+            "last_verified_reuse_at": base_meta.get("last_verified_reuse_at"),
+            "last_failed_reuse_at": base_meta.get("last_failed_reuse_at"),
+        }
+    else:
+        prompt = build_cookbook_prompt(events)
+        distillation_mode = "fresh"
+        template_sha = COOKBOOK_PROMPT_TEMPLATE_SHA256
+        source_ids = new_ids
+        reinforcement = {
+            "reuse_count": 0,
+            "failed_reuse_count": 0,
+            "confidence": CONFIDENCE_INITIAL,
+            "consolidation_count": 0,
+            "supersedes_recipe_ids": [],
+            "last_verified_reuse_at": None,
+            "last_failed_reuse_at": None,
+        }
     _set_last_usage(None)
     try:
         if backend == "openai":
@@ -544,8 +829,10 @@ def run_worker(
         # and the source events stay pending — nothing is marked covered.
         record_distillation_call(
             storage_dir, ok=False, backend=backend, model=model,
-            usage=last_usage(), source_event_ids=source_ids,
+            usage=last_usage(), source_event_ids=new_ids,
             event_count=len(events), dry_run=dry_run, error=str(exc),
+            prompt_template_sha256=template_sha,
+            task_family=family, distillation_mode=distillation_mode,
         )
         raise
     usage = last_usage()
@@ -564,11 +851,16 @@ def run_worker(
             model=model,
             backend=backend,
             timeout=timeout,
+            task_family=family,
+            distillation_mode=distillation_mode,
+            **reinforcement,
         )
     metering_row = record_distillation_call(
         storage_dir, ok=True, backend=backend, model=model,
-        usage=usage, source_event_ids=source_ids,
+        usage=usage, source_event_ids=new_ids,
         event_count=len(events), dry_run=dry_run,
+        prompt_template_sha256=template_sha,
+        task_family=family, distillation_mode=distillation_mode,
     )
     return {
         "ok": True,
@@ -576,7 +868,13 @@ def run_worker(
         "dry_run": dry_run,
         "backend": backend,
         "model": model,
-        "prompt_template_sha256": COOKBOOK_PROMPT_TEMPLATE_SHA256,
+        "prompt_template_sha256": template_sha,
+        "task_family": family,
+        "distillation_mode": distillation_mode,
+        "supersedes_recipe_ids": reinforcement["supersedes_recipe_ids"],
+        "confidence": reinforcement["confidence"],
+        "reuse_count": reinforcement["reuse_count"],
+        "consolidation_count": reinforcement["consolidation_count"],
         "usage": usage,
         "metering": metering_row,
         "event_count": len(events),
