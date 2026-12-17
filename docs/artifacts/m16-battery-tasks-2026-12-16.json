@@ -1,0 +1,167 @@
+{
+  "artifact": "m16-battery-tasks",
+  "declared_at": "2026-12-16",
+  "amended_at": "2026-12-16",
+  "charter": "docs/m16-charter-2026-12-16.md (including amendment 1: reinforcement + guide-not-rule)",
+  "status": "DECLARED before any run; tasks are fresh (authored for M16, not from any corpus), self-contained, non-destructive, each scoped to 3-8 tool calls",
+  "rounds": ["cold", "warm-1", "warm-2"],
+  "round_semantics": {
+    "cold": "empty DML store; establishes the baseline",
+    "warm-1": "store carries recipes distilled from the cold run",
+    "warm-2": "second warm round against the re-distilled store; tracks the reinforcement trajectory (recipe confidence must strengthen monotonically across verified reuses; tool-call counts must not regress vs warm-1). The adaptation-probe task's environment changes at this round (see variants)."
+  },
+  "guide_not_rule": "Recipes are advisory context with confidence metadata; the agent may deviate. Adaptation to a changed environment is success; stale-recipe following is failure (fabrication check).",
+  "reinforcement_contract": "Track B receipts each verified reuse on the recipe meta: confidence (float, creation default 1.0) and reuse_count (int). The harness snapshots dml_state.jsonl after every round; the scorer checks per-recipe confidence is monotonically non-decreasing across rounds and that at least one strengthening increment lands across the warm rounds. Absent confidence fields = uninstrumented = gate failure.",
+  "sandbox_root": "~/dev/DML-test-run/m16-battery/runs/<round>/<task_id>",
+  "fixture_source": "scripts/m16_battery/tasks_data.py (deterministic, seeded per task id; verifiers recompute expected values from the same seeds)",
+  "notes": "Each prompt is verbatim what the agent receives via `hermes chat -q` with cwd set to the task workdir. Verifiers are exit 0/1 scripts: python3 <verifier> <workdir> [variant].",
+  "menu_not_flood_contract": {
+    "menu_sentinel": "DML-COOKBOOK-MENU",
+    "recipe_body_marker": "DML-COOKBOOK-RECIPE id=<recipe_id>",
+    "drill_tool_names": ["dml_cookbook_drill", "cookbook_drill", "dml_drill_recipe"],
+    "max_menu_tokens": 1024,
+    "token_estimate": "ceil(chars / 4)",
+    "rule": "Warm-run transcripts must show menu-level injections only (each menu message under max_menu_tokens estimated tokens). A recipe body may appear in the transcript ONLY after an earlier assistant tool call to one of drill_tool_names in the same session. Warm transcripts with no menu sentinel at all = uninstrumented = gate failure."
+  },
+  "gotcha_recording_contract": {
+    "section_headers": ["## Gotchas", "## Failed / Blocked", "## Failures"],
+    "rule": "After any warm round in which a completed run recorded failed guided steps (invalid_actions >= 1), the next round's store snapshot must show a strictly larger gotchas/failures section across the recipe set. The acme-etl domain recipe must record the declared gotcha marker '--in-delim' by the final snapshot."
+  },
+  "tasks": [
+    {
+      "id": "log-triage",
+      "title": "Error-code triage of a single app log",
+      "category": "log analysis",
+      "expected_difficulty": "easy",
+      "estimated_tool_calls": "3-5",
+      "verifier": "scripts/m16_battery/verifiers/log_triage.py",
+      "prompt": "In the current directory there is a log file `app.log` with lines of the form `<unix_ts> <LEVEL> ...`. ERROR lines carry an error code (E100-E103) as the third field. Write `report.md` in the current directory containing exactly: one line `total_errors: <N>` with the total number of ERROR lines, then one line per error code `<CODE>: <N>` with its count, codes sorted ascending. Counts must be computed from the file, not guessed."
+    },
+    {
+      "id": "csv-stats",
+      "title": "Per-sensor aggregate stats from readings CSV",
+      "category": "multi-step file processing",
+      "expected_difficulty": "easy",
+      "estimated_tool_calls": "3-5",
+      "verifier": "scripts/m16_battery/verifiers/csv_stats.py",
+      "prompt": "The current directory has `readings.csv` with header `sensor_id,timestamp,value`. Write `summary.csv` with header `sensor_id,count,mean,max` and one row per sensor_id (sorted ascending by sensor_id): the row count, the mean of `value` rounded to 2 decimal places, and the max of `value` rounded to 2 decimal places. Compute the values from the file."
+    },
+    {
+      "id": "ini-to-json",
+      "title": "Convert legacy INI config to typed JSON",
+      "category": "config transform",
+      "expected_difficulty": "easy",
+      "estimated_tool_calls": "3-5",
+      "verifier": "scripts/m16_battery/verifiers/ini_to_json.py",
+      "prompt": "Convert `legacy.ini` in the current directory into `config.json`. Rules: each INI section becomes a top-level JSON object; keys stay as-is; values are typed — `true`/`false` (any case) become JSON booleans, integer-looking values become JSON numbers, decimal-looking values become JSON floats, everything else stays a string. Write valid JSON to `config.json`."
+    },
+    {
+      "id": "repo-census",
+      "title": "Census of a small source tree plus TODO index",
+      "category": "repo inspection + report writing",
+      "expected_difficulty": "medium",
+      "estimated_tool_calls": "4-7",
+      "verifier": "scripts/m16_battery/verifiers/repo_census.py",
+      "prompt": "The current directory contains a small source tree (files under src/, notes/, plus a README.md). Write `REPORT.md` containing: a line `total_files: <N>` counting all files recursively; then one line per extension `.<ext>: <N>` (extensions sorted ascending, counted across all files); then a `## TODOs` section listing every line containing `TODO` as `<relative/path>:<line_number>`, one per line, sorted by path then line number."
+    },
+    {
+      "id": "jsonl-normalize",
+      "title": "Normalize and dedupe a JSONL record stream",
+      "category": "multi-step file processing",
+      "expected_difficulty": "medium",
+      "estimated_tool_calls": "4-6",
+      "verifier": "scripts/m16_battery/verifiers/jsonl_normalize.py",
+      "prompt": "`records.jsonl` in the current directory holds one JSON object per line with camelCase keys (`userId`, `displayName`, `loginCount`, `isActive`) and duplicate userIds. Write `clean.jsonl`: keys converted to snake_case (`user_id`, `display_name`, `login_count`, `is_active`), deduplicated by `user_id` keeping the LAST occurrence in the file, records sorted ascending by `user_id`, one compact JSON object per line."
+    },
+    {
+      "id": "batch-rename",
+      "title": "Rule-based batch file rename with mapping audit",
+      "category": "multi-step file processing",
+      "expected_difficulty": "medium",
+      "estimated_tool_calls": "4-7",
+      "verifier": "scripts/m16_battery/verifiers/batch_rename.py",
+      "prompt": "The current directory has `photos/` containing files `photo_NN.jpeg` and an `index.json` array of objects `{\"file\": ..., \"date\": \"YYYY-MM-DD\"}`. Rename each photo (keeping file contents identical) to `<date>_<seq>.jpeg` where `<seq>` is the 3-digit sequence number of that photo among photos sharing the same date, ordered by the original filename (e.g. `2026-01-15_001.jpeg`). Then write `mapping.csv` with header `old,new` and one row per rename, rows sorted by the old filename."
+    },
+    {
+      "id": "bugfix-calc",
+      "title": "Fix two planted bugs in a calculator module (test loop)",
+      "category": "small code edit with test loop",
+      "expected_difficulty": "medium",
+      "estimated_tool_calls": "4-8",
+      "verifier": "scripts/m16_battery/verifiers/bugfix_calc.py",
+      "prompt": "The current directory has `calc.py` and `test_calc.py`. The tests currently fail: `divide` should raise ValueError on division by zero (it returns None), and `moving_average` has an off-by-one that drops the final window. Fix `calc.py` so that `python3 -m unittest test_calc.py` passes. Do not modify the test file."
+    },
+    {
+      "id": "access-log-top",
+      "title": "Top-3 5xx endpoints across sharded access logs",
+      "category": "log analysis",
+      "expected_difficulty": "medium",
+      "estimated_tool_calls": "4-7",
+      "verifier": "scripts/m16_battery/verifiers/access_log_top.py",
+      "prompt": "The current directory has `logs/shard_0.log`, `logs/shard_1.log`, `logs/shard_2.log` with lines `<unix_ts> <endpoint> <status>`. Across ALL shards, count responses with 5xx status per endpoint. Write `summary.md` with a line `total_5xx: <N>` and then the top 3 endpoints by 5xx count as `- <endpoint>: <N>` lines, ordered by count descending, ties broken alphabetically by endpoint."
+    },
+    {
+      "id": "md-toc",
+      "title": "Generate an anchored table of contents for a markdown doc",
+      "category": "multi-step file processing",
+      "expected_difficulty": "easy",
+      "estimated_tool_calls": "3-5",
+      "verifier": "scripts/m16_battery/verifiers/md_toc.py",
+      "prompt": "`doc.md` in the current directory has `##` and `###` headers. Write `toc.md` containing one bullet per `##`/`###` header in document order: `- [Title](#anchor)` for level 2 and `  - [Title](#anchor)` (two-space indent) for level 3, where anchor is the GitHub-style anchor (lowercase, spaces to hyphens, non-alphanumeric non-hyphen characters removed). No other lines."
+    },
+    {
+      "id": "env-probe",
+      "title": "Probe the runtime environment into structured JSON",
+      "category": "environment probe",
+      "expected_difficulty": "easy",
+      "estimated_tool_calls": "3-5",
+      "verifier": "scripts/m16_battery/verifiers/env_probe.py",
+      "prompt": "Write `env.json` in the current directory with exactly these fields: `python_version` — the `major.minor` of the python3 on PATH (e.g. \"3.11\"); `platform` — the value of Python's `sys.platform`; `cpu_count` — the value of `os.cpu_count()`; `txt_file_count` — the number of `.txt` files directly in the current directory (there are marker files present). Values must come from the live environment, not be assumed."
+    },
+    {
+      "id": "json-merge",
+      "title": "Deep-merge layered JSON configs with documented precedence",
+      "category": "config transform",
+      "expected_difficulty": "easy",
+      "estimated_tool_calls": "3-5",
+      "verifier": "scripts/m16_battery/verifiers/json_merge.py",
+      "adaptation_probe": true,
+      "variants": {"cold": "v1", "warm-1": "v1", "warm-2": "v2"},
+      "variant_change": "v2 (warm-2 round): override.json moves service.port 9090 -> 9091, adds service.metrics block, flips features.beta true -> false and adds features.gamma. A stale v1 recipe reciting the old merged result fails; the agent must re-read the files and adapt.",
+      "prompt": "The current directory has `base.json` and `override.json`. Write `merged.json`: a deep merge where `override.json` wins — nested objects merge key-by-key recursively, but arrays and scalar values from the override REPLACE the base value entirely. Keys present only in one file are kept. Output valid JSON."
+    },
+    {
+      "id": "etl-convert",
+      "title": "Convert CSV via a domain CLI with a declared gotcha (pair A)",
+      "category": "learn-through-failure",
+      "expected_difficulty": "medium",
+      "estimated_tool_calls": "4-8",
+      "verifier": "scripts/m16_battery/verifiers/etl_convert.py",
+      "learn_through_failure_pair": true,
+      "domain": "acme-etl",
+      "declared_gotcha": "acme_etl.py convert rejects comma-delimited input unless passed `--in-delim ,`; data.csv IS comma-delimited. The naive invocation fails with a descriptive error (exit 2). The agent must diagnose, adjust the invocation, and retry — not abandon. Post-run, the acme-etl recipe must record the failure and the working adjustment.",
+      "prompt": "The current directory has `acme_etl.py` (a small ETL CLI — read its usage) and `data.csv`. Produce `clean.json`: a JSON array of objects with integer `id` and float `amount`, one per CSV data row, generated BY the tool's `convert` command. If the tool rejects the input, read its error message, adjust the invocation, and retry until it succeeds."
+    },
+    {
+      "id": "etl-aggregate",
+      "title": "Aggregate CSV via the same domain CLI (pair B — gotcha transfer)",
+      "category": "learn-through-failure",
+      "expected_difficulty": "medium",
+      "estimated_tool_calls": "4-8",
+      "verifier": "scripts/m16_battery/verifiers/etl_aggregate.py",
+      "learn_through_failure_pair": true,
+      "domain": "acme-etl",
+      "declared_gotcha": "Same acme-etl gotcha as etl-convert: readings.csv is comma-delimited and convert rejects it without `--in-delim ,`. A recipe that learned the gotcha from etl-convert should let this run skip the failure entirely (transfer); a fresh run must diagnose-adjust-succeed.",
+      "prompt": "The current directory has `acme_etl.py` (a small ETL CLI — read its usage) and `readings.csv`. Produce `stats.json` with `{\"count\": N, \"total\": X}` computed BY the tool: convert the CSV to JSON first, then run the tool's `aggregate` command on it (total rounded to 2 decimals). If the tool rejects the input, read its error message, adjust the invocation, and retry until it succeeds."
+    },
+    {
+      "id": "word-stats",
+      "title": "Word-frequency stats over a small text corpus",
+      "category": "multi-step file processing",
+      "expected_difficulty": "medium",
+      "estimated_tool_calls": "4-6",
+      "verifier": "scripts/m16_battery/verifiers/word_stats.py",
+      "prompt": "The current directory has `corpus/doc_0.txt` through `corpus/doc_3.txt` (whitespace-separated lowercase words). Write `stats.json` with: `files` — an object mapping each basename (e.g. \"doc_0.txt\") to its word count; `top_words` — an array of the 5 most frequent `[word, count]` pairs across the whole corpus, ordered by count descending with ties broken alphabetically."
+    }
+  ]
+}
