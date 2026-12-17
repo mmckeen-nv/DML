@@ -54,6 +54,41 @@ The binding rules, and how the engine enforces each:
    same bytes) and prefix-cache reuse survives. The engine never touches the
    stable head (system+tools) — it emits only the history section.
 
+3a. **KV-block-aligned folds (M18 Track A, opt-in).** When the cadence
+   policy declares ``kv_block_tokens`` (deployment-measured — e.g. 16, 32,
+   or the swarm's 8,960; default ``None`` keeps the M17 text behavior
+   byte-preserved), the prompt's block geometry becomes a fold constraint:
+
+   * **Fold boundaries snap to block multiples from the prompt head.** The
+     fold segment rounds to the largest complete-block boundary inside the
+     cadence window: a fold event only covers whole KV blocks, so every
+     block before the fold point stays byte-identical across the event (a
+     fold invalidates only blocks from the fold point forward). A window
+     with no complete block defers the fold to the next window — declared,
+     metered as ``folds_deferred_kv_blocks``; never fold a partial block.
+   * **The gist prefix ends exactly on a block boundary.** Each gist block
+     is composed/padded so ``head + gist blocks`` ends at a block multiple;
+     the verbatim tail therefore starts at a block boundary. The pad is a
+     declared inert marker line (``[DML-FOLD-PAD ...]`` — dots only, no
+     canonical verb forms, ignored semantically by the model) appended AFTER
+     the restore marker, outside the gist's fact text; the receipt records
+     the padding (``kv_pad_tokens`` / ``kv_pad_sha256``) and the gist sha
+     stays over the unpadded gist. Restoration is unaffected: the restore
+     path serves the receipt-archived verbatim segment regardless of block
+     geometry.
+   * **Declared arithmetic.** Alignment arithmetic uses the injected token
+     counter on the exact emitted substrings: the pad solver measures the
+     assembled prefix directly (exact under any counter); the segment snap
+     measures the segment substring. The stable head enters as the declared
+     ``kv_head_tokens`` (integrator-measured, must itself be block-aligned);
+     the single newline seams (head/history, prefix/tail) are the declared
+     additivity assumption an integration validates against the serving
+     tokenizer. The pad solver requires a counter that is monotone with
+     near-unit steps under pad-glyph appends (the declared default
+     byte/4 counter and byte-exact counters qualify); a counter that steps
+     over every block boundary raises — a misconfiguration, never a silent
+     decline.
+
 4. **Bounded gists.** A folded segment's gist payload compresses to a
    declared budget: ``min(source_tokens // gist_ratio, gist_budget_tokens)``
    (defaults: 1/8 of source or 512 tokens, whichever smaller). Over-budget
@@ -143,6 +178,18 @@ DEFAULT_GIST_BUDGET_TOKENS = 512
 RESTORE_MARKER_TEMPLATE = "[DML-FOLD-RESTORE {fold_id}]"
 RESTORE_MARKER_RE = re.compile(r"\[DML-FOLD-RESTORE ([^\]\s]+)\]")
 
+#: M18 Track A: the declared inert pad-marker line. The pad is dots only —
+#: no canonical verb forms, no fact text — so the model ignores it
+#: semantically and canonical extraction over a padded block is unchanged.
+#: It is appended AFTER the restore marker, outside the gist's fact text.
+KV_PAD_LINE_TEMPLATE = "[DML-FOLD-PAD {fill}]"
+KV_PAD_GLYPH = "."
+KV_PAD_LINE_RE = re.compile(r"\[DML-FOLD-PAD (?P<fill>[.]*)\]")
+#: Pad-solver guards: a counter that cannot land on a block boundary within
+#: these bounds violates the declared monotone-near-unit-step contract.
+_KV_PAD_MAX_BUMPS = 8
+_KV_PAD_MAX_FILL = 1 << 22
+
 _FOLD_BLOCK_HEADER = "[DML-FOLD {fold_id} turns {start}-{last} sha256 {sha}]"
 
 _RECEIPT_REQUIRED_KEYS = frozenset(
@@ -162,6 +209,9 @@ _RECEIPT_REQUIRED_KEYS = frozenset(
         "gist_tokens",
         "tokens_folded_away",
         "usage_source",
+        "kv_block_tokens",
+        "kv_pad_tokens",
+        "kv_pad_sha256",
     }
 )
 
@@ -223,6 +273,14 @@ class CadencePolicy:
     turns OR its depth exceeds ``max_depth_tokens``, whichever first. The
     most recent ``protected_tail_turns`` turns are never folded — the
     in-flight task's evidence stays verbatim (charter rule 4).
+
+    M18 Track A: ``kv_block_tokens`` declares the deployment's KV block
+    size (measured at integration; ``None`` keeps the M17 text behavior
+    byte-preserved). When set, fold segments snap to complete-block
+    boundaries and gist blocks pad so ``head + gist prefix`` ends on a
+    block multiple. ``kv_head_tokens`` is the integrator-measured token
+    length of the stable head (system + tools) upstream of the history
+    section; it must itself be block-aligned.
     """
 
     fold_every_k_turns: int = 12
@@ -230,6 +288,8 @@ class CadencePolicy:
     protected_tail_turns: int = 4
     gist_ratio: int = DEFAULT_GIST_RATIO
     gist_budget_tokens: int = DEFAULT_GIST_BUDGET_TOKENS
+    kv_block_tokens: Optional[int] = None
+    kv_head_tokens: int = 0
 
     def __post_init__(self) -> None:
         if self.fold_every_k_turns < 1:
@@ -242,6 +302,16 @@ class CadencePolicy:
             raise ValueError("gist_ratio must be >= 1")
         if self.gist_budget_tokens < 1:
             raise ValueError("gist_budget_tokens must be >= 1")
+        if self.kv_block_tokens is not None:
+            if type(self.kv_block_tokens) is not int or self.kv_block_tokens < 1:
+                raise ValueError("kv_block_tokens must be None or an int >= 1")
+            if type(self.kv_head_tokens) is not int or self.kv_head_tokens < 0:
+                raise ValueError("kv_head_tokens must be an int >= 0")
+            if self.kv_head_tokens % self.kv_block_tokens != 0:
+                # The stable head must end on a block boundary (the
+                # integrator pads/aligns it), else no history fold point
+                # can ever land on a block multiple from the prompt head.
+                raise ValueError("kv_head_tokens must be a multiple of kv_block_tokens")
 
 
 @dataclass(frozen=True)
@@ -264,6 +334,8 @@ class Fold:
     compactor: str
     gist_tier: str
     escalations: int
+    kv_pad_tokens: int = 0
+    kv_pad_sha256: Optional[str] = None
 
 
 class FoldLedger:
@@ -294,6 +366,22 @@ class FoldLedger:
         for key in ("source_sha256", "gist_sha256"):
             if not _SHA256_RE.match(str(receipt[key])):
                 raise ValueError(f"{key} must be a lowercase sha256 hex digest")
+        # M18 Track A padding record: the pad is declared and auditable.
+        kv_block_tokens = receipt["kv_block_tokens"]
+        if kv_block_tokens is not None and (
+            type(kv_block_tokens) is not int or kv_block_tokens < 1
+        ):
+            raise ValueError("kv_block_tokens must be null or an int >= 1")
+        pad_tokens = receipt["kv_pad_tokens"]
+        if type(pad_tokens) is not int or pad_tokens < 0:
+            raise ValueError("kv_pad_tokens must be an int >= 0")
+        pad_sha = receipt["kv_pad_sha256"]
+        if pad_sha is not None and not _SHA256_RE.match(str(pad_sha)):
+            raise ValueError("kv_pad_sha256 must be null or a lowercase sha256 hex digest")
+        if (pad_tokens == 0) != (pad_sha is None):
+            raise ValueError("kv_pad_sha256 is recorded iff padding was applied")
+        if kv_block_tokens is None and pad_tokens != 0:
+            raise ValueError("padding requires kv_block_tokens alignment")
         turn_range = receipt["source_turn_range"]
         if (
             not isinstance(turn_range, (list, tuple))
@@ -423,6 +511,7 @@ class _SessionState:
             "folds_applied": 0,
             "folds_declined": 0,
             "folds_skipped_protected": 0,
+            "folds_deferred_kv_blocks": 0,
             "escalations": 0,
             "tokens_folded_away": 0,
             "restoration_hits": 0,
@@ -504,6 +593,15 @@ class HistoryFolder:
                 # protected tail: the in-flight task's evidence stays verbatim.
                 session.metrics["folds_skipped_protected"] += 1
                 return None
+            if self._cadence.kv_block_tokens is not None:
+                aligned_end = self._aligned_fold_end(session, foldable_end)
+                if aligned_end <= session.fold_boundary:
+                    # M18: the cadence window holds no complete KV block —
+                    # never fold a partial block; the too-small segment
+                    # waits for the next window (declared, metered).
+                    session.metrics["folds_deferred_kv_blocks"] += 1
+                    return None
+                foldable_end = aligned_end
             return self._apply_fold(session_id, session, foldable_end, reason)
 
     def ingest_turns(
@@ -535,6 +633,87 @@ class HistoryFolder:
     # ------------------------------------------------------------------
     # the fold
     # ------------------------------------------------------------------
+    def _aligned_fold_end(self, session: _SessionState, foldable_end: int) -> int:
+        """The largest turn boundary inside the cadence window whose segment
+        covers complete KV blocks only (M18 Track A rule a).
+
+        The verbatim tail starts at a block boundary (the pad invariant), so
+        a segment of ``turns[fold_boundary:e]`` covers whole blocks iff its
+        rendered token length — measured on the exact emitted substring — is
+        a multiple of ``kv_block_tokens``. The emitted substring includes
+        the ``"\\n"`` separator between the gist prefix and the tail when a
+        prefix exists: the pad ends the prefix exactly on a boundary, so the
+        separator is the first byte of the tail's first block. Returns
+        ``session.fold_boundary`` when the window holds no complete block
+        (the caller defers the fold).
+        """
+        block = self._cadence.kv_block_tokens
+        assert block is not None  # the caller only aligns when configured
+        start = session.fold_boundary
+        best = start
+        text = "\n" if session.folds else ""
+        for end in range(start + 1, foldable_end + 1):
+            rendered = session.turns[end - 1].render()
+            text = text + rendered if end == start + 1 else text + "\n" + rendered
+            if self._token_counter(text) % block == 0:
+                best = end
+        return best
+
+    def _pad_block_to_boundary(
+        self, session: _SessionState, core_text: str
+    ) -> Tuple[str, int, Optional[str]]:
+        """Pad a gist block so ``head + gist prefix`` ends on a block boundary
+        (M18 Track A rule b).
+
+        Returns ``(block_text, pad_tokens, pad_sha256)``. The pad is the
+        declared inert marker line (:data:`KV_PAD_LINE_TEMPLATE`) appended
+        after the restore marker — outside the gist's fact text. The solver
+        measures the exact assembled prefix with the injected token counter
+        and binary-searches the pad fill; a counter that steps over every
+        block boundary (violating the declared monotone near-unit-step
+        contract) raises — a misconfiguration, never a silent decline.
+        """
+        block = self._cadence.kv_block_tokens
+        assert block is not None  # the caller only pads when configured
+        head = self._cadence.kv_head_tokens
+
+        def pad_line(fill_len: int) -> str:
+            return KV_PAD_LINE_TEMPLATE.format(fill=KV_PAD_GLYPH * fill_len)
+
+        def measure(fill_len: Optional[int]) -> int:
+            parts = [fold.block_text for fold in session.folds]
+            parts.append(core_text if fill_len is None else core_text + "\n" + pad_line(fill_len))
+            return head + self._token_counter("\n".join(parts))
+
+        base_total = measure(None)
+        target = -(-base_total // block) * block
+        if target == base_total:
+            return core_text, 0, None
+        for _ in range(_KV_PAD_MAX_BUMPS):
+            lo, hi = 0, 1
+            while measure(hi) < target:
+                hi *= 2
+                if hi > _KV_PAD_MAX_FILL:
+                    raise ValueError(
+                        "kv pad solver did not converge: the token counter must be "
+                        "monotone with near-unit steps under pad-glyph appends"
+                    )
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if measure(mid) >= target:
+                    hi = mid
+                else:
+                    lo = mid + 1
+            if measure(lo) == target:
+                line = pad_line(lo)
+                return f"{core_text}\n{line}", target - base_total, _sha256_text(line)
+            # The counter stepped over this boundary: aim one block later.
+            target += block
+        raise ValueError(
+            "kv pad solver did not converge: the token counter must be "
+            "monotone with near-unit steps under pad-glyph appends"
+        )
+
     def _apply_fold(
         self, session_id: str, session: _SessionState, end: int, reason: str
     ) -> Optional[Dict]:
@@ -557,6 +736,9 @@ class HistoryFolder:
             fold_id=fold_id, start=start, last=end - 1, sha=source_sha[:16]
         )
         block_text = f"{header}\n{gist_text}\n{restore_marker(fold_id)}"
+        pad_tokens, pad_sha = 0, None
+        if self._cadence.kv_block_tokens is not None:
+            block_text, pad_tokens, pad_sha = self._pad_block_to_boundary(session, block_text)
         fold = Fold(
             fold_id=fold_id,
             session_id=session_id,
@@ -574,6 +756,8 @@ class HistoryFolder:
             compactor=compactor,
             gist_tier=gist_tier,
             escalations=escalations,
+            kv_pad_tokens=pad_tokens,
+            kv_pad_sha256=pad_sha,
         )
         try:
             receipt = self._ledger.append(
@@ -597,6 +781,9 @@ class HistoryFolder:
                         if compactor == COMPACTOR_EXTRACTIVE
                         else USAGE_SOURCE_CONSUMER_ESCALATION
                     ),
+                    "kv_block_tokens": self._cadence.kv_block_tokens,
+                    "kv_pad_tokens": pad_tokens,
+                    "kv_pad_sha256": pad_sha,
                 }
             )
         except Exception:
@@ -837,6 +1024,7 @@ class HistoryFolder:
                 "folds_applied": 0,
                 "folds_declined": 0,
                 "folds_skipped_protected": 0,
+                "folds_deferred_kv_blocks": 0,
                 "escalations": 0,
                 "tokens_folded_away": 0,
                 "restoration_hits": 0,
@@ -867,6 +1055,8 @@ class HistoryFolder:
                     "protected_tail_turns": self._cadence.protected_tail_turns,
                     "gist_ratio": self._cadence.gist_ratio,
                     "gist_budget_tokens": self._cadence.gist_budget_tokens,
+                    "kv_block_tokens": self._cadence.kv_block_tokens,
+                    "kv_head_tokens": self._cadence.kv_head_tokens,
                 },
                 "sessions": sessions,
                 "totals": totals,
