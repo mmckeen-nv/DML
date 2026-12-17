@@ -736,6 +736,9 @@ def ingest_cookbook(
     cmd.extend([
         "ingest",
         "--kind", "action",
+        # Track A contract: cookbook records ingest unchunked — chunking splits
+        # the worked steps from their gotchas and floods the menu with fragments.
+        "--no-chunk",
         "--session-id", session_id,
         "--tenant-id", tenant_id,
         "--client-id", client_id,

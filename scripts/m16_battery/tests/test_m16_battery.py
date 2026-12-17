@@ -375,7 +375,9 @@ def _recipe(rid, confidence=None, reuse_count=None, text=None):
     return {"id": rid, "text": text or "Worked: `python3 -m unittest`\n## Gotchas\n- none\n", "meta": meta}
 
 
-_MENU_MSG = "DML-COOKBOOK-MENU\n- r1: repo chores, conf 1.0, reuses 0"
+_MENU_MSG = "=== Daystrom DML Cookbook Menu ===\n- Cookbook [repo] r1 repo chores — conf=1.00, reused=0x, id=r1"
+# Drill result shape emitted by the Track-A provider's dml_cookbook_recipe tool.
+_DRILL_RESULT = '{"ok": true, "id": "r1", "memory_class": "tool_cookbook_recipe", "text": "Worked: `python3 -m unittest`"}'
 
 
 def _write_transcript(root: Path, arm: str, task_id: str):
@@ -385,8 +387,8 @@ def _write_transcript(root: Path, arm: str, task_id: str):
     d.mkdir(parents=True, exist_ok=True)
     messages = [
         {"role": "user", "content": _MENU_MSG + "\n\n" + "task prompt"},
-        {"role": "assistant", "tool_calls": json.dumps([{"function": {"name": "dml_cookbook_drill", "arguments": "{\"id\": \"r1\"}"}}])},
-        {"role": "tool", "content": "DML-COOKBOOK-RECIPE id=r1\nWorked: `python3 -m unittest`"},
+        {"role": "assistant", "tool_calls": json.dumps([{"function": {"name": "dml_cookbook_recipe", "arguments": "{\"recipe_id\": \"r1\"}"}}])},
+        {"role": "tool", "content": _DRILL_RESULT},
         {"role": "assistant", "tool_calls": json.dumps([{"function": {"name": "terminal", "arguments": "{}"}}])},
         {"role": "tool", "content": "ok"},
         {"role": "assistant", "content": "done"},
@@ -586,8 +588,8 @@ def test_menu_not_flood_pass_case():
     transcripts = {
         "warm-1/md-toc": [
             {"role": "user", "content": _MENU_MSG},
-            {"role": "assistant", "tool_calls": json.dumps([{"function": {"name": "dml_cookbook_drill"}}])},
-            {"role": "tool", "content": "DML-COOKBOOK-RECIPE id=r1\nbody here"},
+            {"role": "assistant", "tool_calls": json.dumps([{"function": {"name": "dml_cookbook_recipe"}}])},
+            {"role": "tool", "content": _DRILL_RESULT},
         ]
     }
     report = scorer.menu_not_flood_report(transcripts)
@@ -596,7 +598,7 @@ def test_menu_not_flood_pass_case():
 
 
 def test_menu_over_token_bound_violates():
-    big_menu = "DML-COOKBOOK-MENU\n" + ("x" * (scorer.MAX_MENU_TOKENS * 4 + 10))
+    big_menu = "=== Daystrom DML Cookbook Menu ===\n" + ("x" * (scorer.MAX_MENU_TOKENS * 4 + 10))
     report = scorer.menu_not_flood_report({"warm-1/t": [{"role": "user", "content": big_menu}]})
     assert not report["pass"]
     assert report["violations"][0]["kind"] == "menu_over_token_bound"
@@ -606,7 +608,7 @@ def test_recipe_body_without_drill_violates():
     transcripts = {
         "warm-1/t": [
             {"role": "user", "content": _MENU_MSG},
-            {"role": "user", "content": "DML-COOKBOOK-RECIPE id=r9\nfull body injected, no drill"},
+            {"role": "user", "content": '{"ok": true, "id": "r9", "memory_class": "tool_cookbook_recipe", "text": "full body injected, no drill"}'},
         ]
     }
     report = scorer.menu_not_flood_report(transcripts)
@@ -627,7 +629,7 @@ def test_gate_menu_violation_fails_overall(tmp_path):
     d = tmp_path / "warm-1" / "md-toc"
     (d / "transcript.json").write_text(json.dumps({"messages": [
         {"role": "user", "content": _MENU_MSG},
-        {"role": "user", "content": "DML-COOKBOOK-RECIPE id=r1\nflooded body"},
+        {"role": "user", "content": '{"ok": true, "id": "r1", "memory_class": "tool_cookbook_recipe", "text": "flooded body"}'},
     ]}))
     report = scorer.score_evidence(tmp_path)
     assert report["menu_not_flood"]["violations"]

@@ -68,9 +68,14 @@ WARM_ARMS = [a for a in ARMS if a != "cold"]
 # Menu-not-flood (amendment 2): retrieval injects gist-level menus only;
 # recipe bodies are drill-down payloads that may appear only after an
 # explicit drill tool call. Contract values mirror the declaration JSON.
-MENU_SENTINEL = "DML-COOKBOOK-MENU"
-RECIPE_BODY_RE = re.compile(r"DML-COOKBOOK-RECIPE\s+id=(\S+)")
-DRILL_TOOL_NAMES = {"dml_cookbook_drill", "cookbook_drill", "dml_drill_recipe"}
+# Pre-run alignment (2026-12-16, before any battery run): the sentinel/body/drill
+# strings below are the shapes the Track-A provider actually emits (verified
+# against live dml-m16 sessions): menu header "=== Daystrom DML Cookbook Menu ===",
+# drill tool `dml_cookbook_recipe`, drill result JSON {"ok": true, "id": ...,
+# "memory_class": "tool_cookbook_*"}. Gate thresholds/logic unchanged.
+MENU_SENTINEL = "Daystrom DML Cookbook Menu"
+RECIPE_BODY_RE = re.compile(r'\{"ok": true, "id": "([^"]+)", "memory_class": "tool_cookbook_')
+DRILL_TOOL_NAMES = {"dml_cookbook_drill", "cookbook_drill", "dml_drill_recipe", "dml_cookbook_recipe"}
 MAX_MENU_TOKENS = 1024
 
 # Gotcha recording (amendment 2): failures are first-class recipe content.

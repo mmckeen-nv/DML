@@ -98,8 +98,15 @@ def count_messages(messages: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def _db_messages(db: sqlite3.Connection, session_id: str) -> List[Dict[str, Any]]:
+    # api_content carries the API-facing user payload (prompt + per-turn memory
+    # injections such as the cookbook menu); content alone hides prefetch
+    # injections from the scorer. api_content is NULL for assistant/tool rows,
+    # so COALESCE changes only injected user turns. Older/synthetic schemas may
+    # lack the column — fall back to content. (Pre-run alignment 2026-12-16.)
+    cols = {r[1] for r in db.execute("PRAGMA table_info(messages)").fetchall()}
+    content_expr = "COALESCE(api_content, content)" if "api_content" in cols else "content"
     rows = db.execute(
-        "SELECT role, content, tool_calls, effect_disposition, timestamp FROM messages "
+        f"SELECT role, {content_expr}, tool_calls, effect_disposition, timestamp FROM messages "
         "WHERE session_id = ? ORDER BY timestamp, id",
         (session_id,),
     ).fetchall()
