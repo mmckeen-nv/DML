@@ -11,19 +11,30 @@ renders carry the gist block, not the raw segment.
 
 The binding rules, and how the engine enforces each:
 
-1. **Canonical-preserving, extractive-first (the v3 contract).** Gist blocks
-   are built by the M15 deterministic extractive tier
-   (:mod:`daystrom_dml.extractive_compactor`) only — zero model calls on the
-   fold path. Every canonical fact statement in the folded segment (the four
-   enumerated v3 verb forms, list-valued forms included) survives in the gist
-   character-for-character, and the gist ENDS at the segment's last canonical
-   statement (terminal). Per-turn extraction falls back to a verbatim carry
-   (nothing dropped, so nothing can be lost) when a turn has no canonical
-   anchor and fits the budget; only a turn that can neither be extracted nor
-   carried within budget escalates to the injected model-tier escalator —
-   metered per fold on the receipt. With no escalator configured the fold
-   DECLINES (fail-closed): no receipt, no state change, the segment stays
-   verbatim.
+1. **Restore-guaranteed LOSSY gists (charter amendment 1, 2026-12-17).** A
+   fold's truth guarantee is the RECEIPT-ARCHIVED VERBATIM SEGMENT (the
+   restore path: hash-verified, fail-closed) — the gist is a pointer with a
+   summary and is ALLOWED to be lossy. Gist blocks are built by the M15
+   deterministic extractive tier (:mod:`daystrom_dml.extractive_compactor`)
+   first — zero model calls on the fold path. Every canonical fact statement
+   in the folded segment (the four enumerated v3 verb forms, list-valued
+   forms included) survives in the gist character-for-character, and the
+   gist ENDS at the segment's last canonical statement (terminal) — but the
+   ABSENCE of canonical facts NEVER blocks a fold. Each fold is tagged with
+   its gist tier (:data:`GIST_TIERS`):
+
+   * ``canonical`` — canonical facts present, preserved verbatim + terminal;
+   * ``compressed`` — extractive-compressed prose: non-canonical carries
+     dropped aggressively to budget;
+   * ``truncated`` — a segment with no budgetable extractable structure
+     folds as a verbatim-prefix-truncated block (head + ellipsis marker; the
+     fold block's restore marker is the receipt pointer).
+
+   The optional model-tier escalator may still gist an oversized turn or
+   whole segment when configured — metered per fold on the receipt — but
+   truncation is the zero-call fallback, so a fold NEVER declines on prose
+   shape. A decline now means the receipt/archive failed (fail-closed): no
+   state change, the segment stays verbatim.
 
 2. **Receipted and restorable.** Every applied fold appends a hash-chained
    receipt to the :class:`FoldLedger` (source turn range, source sha256, gist
@@ -47,7 +58,8 @@ The binding rules, and how the engine enforces each:
    declared budget: ``min(source_tokens // gist_ratio, gist_budget_tokens)``
    (defaults: 1/8 of source or 512 tokens, whichever smaller). Over-budget
    assemblies first drop non-canonical verbatim carries (still extractive,
-   zero-call), then may escalate the whole segment (metered), else decline.
+   zero-call), then may escalate the whole segment (metered); the truncated
+   tier guarantees EVERY fold lands within budget and stays restorable.
 
 5. **Ledger metering.** Fold events meter as maintenance: extractive folds
    record usage source ``deterministic-extractive`` (a true zero — no model
@@ -91,6 +103,36 @@ CADENCE_REASONS = (CADENCE_TURN_INTERVAL, CADENCE_DEPTH_TOKENS)
 #: Usage provenance for a fold whose gist required the model tier.
 USAGE_SOURCE_CONSUMER_ESCALATION = "consumer-escalation"
 
+#: Gist-tier tags (charter amendment 1): the decline taxonomy of the v3
+#: contract ('unbounded canonical sentence' / 'no canonical fact' /
+#: 'oversized turn without extractable gist') is RETIRED as decline reasons
+#: and survives only as these tags on the receipt and the metrics surface.
+GIST_TIER_CANONICAL = "canonical"
+GIST_TIER_COMPRESSED = "compressed"
+GIST_TIER_TRUNCATED = "truncated"
+GIST_TIERS = (GIST_TIER_CANONICAL, GIST_TIER_COMPRESSED, GIST_TIER_TRUNCATED)
+
+#: The ellipsis a truncated-tier gist ends with (amendment 1 rule 4: head +
+#: ellipsis + receipt marker — the fold block's restore marker line follows
+#: it). One word / one byte-counter token, so even a minimal budget fits it.
+TRUNCATION_MARKER = "…"
+
+#: Decline reasons (amendment 1): a decline now means the receipt/archive
+#: failed, never the prose shape.
+DECLINE_RECEIPT_FAILURE = "receipt_failure"
+DECLINE_ARCHIVE_FAILURE = "archive_failure"
+#: The retired v3 decline reasons, kept on the metrics surface as zero-valued
+#: aliases for one version so the swarm's reasons.json parser doesn't break.
+LEGACY_DECLINE_REASONS = (
+    "unbounded canonical sentence",
+    "oversized turn without extractable gist",
+    "no canonical fact",
+)
+DECLINE_REASONS = (
+    DECLINE_RECEIPT_FAILURE,
+    DECLINE_ARCHIVE_FAILURE,
+) + LEGACY_DECLINE_REASONS
+
 #: Declared gist-size defaults: 1/8 of the source segment or 512 tokens,
 #: whichever smaller (charter rule: bounded gists).
 DEFAULT_GIST_RATIO = 8
@@ -114,6 +156,7 @@ _RECEIPT_REQUIRED_KEYS = frozenset(
         "gist_sha256",
         "cadence_reason",
         "compactor",
+        "gist_tier",
         "escalations",
         "source_tokens",
         "gist_tokens",
@@ -219,6 +262,7 @@ class Fold:
     gist_tokens: int
     cadence_reason: str
     compactor: str
+    gist_tier: str
     escalations: int
 
 
@@ -245,6 +289,8 @@ class FoldLedger:
             raise ValueError(f"cadence reason must be one of {CADENCE_REASONS!r}")
         if receipt["compactor"] not in COMPACTOR_TIERS:
             raise ValueError(f"compactor must be one of {COMPACTOR_TIERS!r}")
+        if receipt["gist_tier"] not in GIST_TIERS:
+            raise ValueError(f"gist_tier must be one of {GIST_TIERS!r}")
         for key in ("source_sha256", "gist_sha256"):
             if not _SHA256_RE.match(str(receipt[key])):
                 raise ValueError(f"{key} must be a lowercase sha256 hex digest")
@@ -307,8 +353,10 @@ def _canonical_statements(source: str) -> Optional[List[str]]:
 
     ``None`` when a line carries a canonical verb form but its sentence
     boundaries cannot be trusted — canonical completeness is then unprovable
-    and the caller must decline (fail-closed), mirroring the M15 extractor's
-    discipline. Lines are parsed independently so multi-line tool results are
+    and the caller falls back to the lossy tiers (amendment 1: the
+    receipt-archived verbatim segment is the truth guarantee, so an
+    unbounded canonical sentence is a gist-tier tag, never a fold decline).
+    Lines are parsed independently so multi-line tool results are
     handled; unparseable lines WITHOUT a verb form carry no canonical fact
     and are skipped.
     """
@@ -336,8 +384,9 @@ def extract_history_gist(text: str, max_len: int = 128) -> Optional[str]:
     multi-line turn declines that path and is instead reduced to its
     canonical fact statements, verbatim, in source order — the gist ends at
     the turn's last canonical statement (terminal by construction). A turn
-    with no provable canonical anchor declines; the caller's verbatim carry
-    or metered escalation handles it.
+    with no provable canonical anchor declines HERE, but per amendment 1 that
+    never declines the FOLD: the caller's verbatim carry or truncated tier
+    handles it (the receipt-archived verbatim segment is the truth guarantee).
     """
     gist = extract_gist(text, max_len=max_len)
     if gist is not None:
@@ -378,6 +427,8 @@ class _SessionState:
             "tokens_folded_away": 0,
             "restoration_hits": 0,
         }
+        self.gist_tiers = {tier: 0 for tier in GIST_TIERS}
+        self.decline_reasons = {reason: 0 for reason in DECLINE_REASONS}
 
 
 class HistoryFolder:
@@ -431,7 +482,8 @@ class HistoryFolder:
 
         Returns the fold receipt when a fold was applied, else ``None``
         (cadence not reached, everything still protected, or the fold
-        declined fail-closed).
+        declined fail-closed on a receipt/archive failure — amendment 1:
+        prose shape is never a decline reason).
         """
         if not isinstance(session_id, str) or not session_id:
             raise ValueError("session_id must be a non-empty string")
@@ -496,10 +548,7 @@ class HistoryFolder:
             self._cadence.gist_budget_tokens,
         )
         built = self._build_gist(segment, source_text, budget)
-        if built is None:
-            session.metrics["folds_declined"] += 1
-            return None
-        gist_text, escalations = built
+        gist_text, escalations, gist_tier = built
         gist_tokens = self._token_counter(gist_text)
         compactor = COMPACTOR_EXTRACTIVE if escalations == 0 else COMPACTOR_MODEL
         fold_seq = session.next_fold_seq
@@ -523,93 +572,148 @@ class HistoryFolder:
             gist_tokens=gist_tokens,
             cadence_reason=reason,
             compactor=compactor,
+            gist_tier=gist_tier,
             escalations=escalations,
         )
-        receipt = self._ledger.append(
-            {
-                "schema_version": FOLD_RECEIPT_SCHEMA,
-                "fold_id": fold_id,
-                "session_id": session_id,
-                "fold_seq": fold_seq,
-                "source_turn_range": [start, end - 1],
-                "source_sha256": fold.source_sha256,
-                "gist_sha256": fold.gist_sha256,
-                "cadence_reason": reason,
-                "compactor": compactor,
-                "escalations": escalations,
-                "source_tokens": source_tokens,
-                "gist_tokens": gist_tokens,
-                "tokens_folded_away": source_tokens - gist_tokens,
-                "usage_source": (
-                    USAGE_SOURCE_DETERMINISTIC_EXTRACTIVE
-                    if compactor == COMPACTOR_EXTRACTIVE
-                    else USAGE_SOURCE_CONSUMER_ESCALATION
-                ),
-            }
-        )
+        try:
+            receipt = self._ledger.append(
+                {
+                    "schema_version": FOLD_RECEIPT_SCHEMA,
+                    "fold_id": fold_id,
+                    "session_id": session_id,
+                    "fold_seq": fold_seq,
+                    "source_turn_range": [start, end - 1],
+                    "source_sha256": fold.source_sha256,
+                    "gist_sha256": fold.gist_sha256,
+                    "cadence_reason": reason,
+                    "compactor": compactor,
+                    "gist_tier": gist_tier,
+                    "escalations": escalations,
+                    "source_tokens": source_tokens,
+                    "gist_tokens": gist_tokens,
+                    "tokens_folded_away": source_tokens - gist_tokens,
+                    "usage_source": (
+                        USAGE_SOURCE_DETERMINISTIC_EXTRACTIVE
+                        if compactor == COMPACTOR_EXTRACTIVE
+                        else USAGE_SOURCE_CONSUMER_ESCALATION
+                    ),
+                }
+            )
+        except Exception:
+            # Amendment 1: a decline now means the receipt/archive failed,
+            # never the prose shape. No receipt is durable -> no state
+            # change; the segment stays verbatim (fail-closed).
+            session.metrics["folds_declined"] += 1
+            session.decline_reasons[DECLINE_RECEIPT_FAILURE] += 1
+            return None
         # The verbatim segment lands in the archive (the lattice seam) only
         # after its receipt is durable: an un-receipted fold never applies.
-        self._archive[fold_id] = source_text
+        try:
+            self._archive[fold_id] = source_text
+        except Exception:
+            # The receipt is durable but the archive write failed: the fold
+            # does not apply (the segment stays verbatim) and a drill on the
+            # receipted fold_id fails closed on the missing archive entry.
+            # The receipt consumed fold_seq, so advance it to keep the
+            # per-session receipt chain contiguous (audit-gappable = fail).
+            session.next_fold_seq += 1
+            session.metrics["folds_declined"] += 1
+            session.decline_reasons[DECLINE_ARCHIVE_FAILURE] += 1
+            return None
         session.folds.append(fold)
         session.fold_boundary = end
         session.next_fold_seq += 1
         session.metrics["folds_applied"] += 1
         session.metrics["escalations"] += escalations
         session.metrics["tokens_folded_away"] += source_tokens - gist_tokens
+        session.gist_tiers[gist_tier] += 1
         return receipt
+
+    def _truncate_to_budget(self, text: str, budget: int) -> str:
+        """The longest verbatim prefix of ``text`` that, plus the truncation
+        ellipsis, fits ``budget`` (amendment 1 rule 4: head + ellipsis; the
+        fold block's restore marker completes the receipt pointer).
+
+        Deterministic under the injected token counter, so the gist block
+        stays byte-stable between fold events.
+        """
+        marker = "\n" + TRUNCATION_MARKER
+        lo, hi = 0, len(text)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if self._token_counter(text[:mid] + marker) <= budget:
+                lo = mid
+            else:
+                hi = mid - 1
+        head = text[:lo].rstrip()
+        if not head:
+            # A budget too small for any head: the gist is the bare ellipsis,
+            # a pure pointer to the receipted archive.
+            return TRUNCATION_MARKER
+        return f"{head}{marker}"
 
     def _build_gist(
         self, segment: List[Turn], source_text: str, budget: int
-    ) -> Optional[Tuple[str, int]]:
-        """The extractive-first gist assembly; ``None`` declines (fail-closed).
+    ) -> Tuple[str, int, str]:
+        """The lossy-but-restorable gist assembly (charter amendment 1).
 
-        Returns ``(gist_text, escalations)``. Enforces the v3 contract on the
-        assembled gist: every canonical fact statement of the source segment
-        survives verbatim, and the gist ends at the segment's LAST canonical
-        statement (terminal).
+        Returns ``(gist_text, escalations, gist_tier)`` — NEVER declines on
+        prose shape: a fold declines only when the receipt/archive fails
+        (the caller). When the segment carries canonical fact statements the
+        gist keeps them verbatim and ends at the last one (terminal); the
+        ABSENCE of canonical facts never blocks the fold — non-canonical
+        carries drop aggressively to budget (``compressed``), and a segment
+        with no budgetable extractable structure folds as a
+        verbatim-prefix-truncated block (``truncated``).
         """
         canonicals = _canonical_statements(source_text)
         if canonicals is None:
-            # A canonical fact the parser cannot bound: extraction is
-            # unprovable, so the fold declines rather than risk dropping it.
-            return None
+            # 'Unbounded canonical sentence' (the swarm's top decline reason,
+            # x2449): canonical completeness is unprovable, so the lossy
+            # tiers handle the segment; the archived verbatim segment is the
+            # truth guarantee.
+            canonicals = []
         escalations = 0
-        pieces: List[Tuple[str, bool]] = []  # (text, droppable)
+        pieces: List[Tuple[str, bool, str]] = []  # (text, droppable, kind)
         for turn in segment:
             rendered = turn.render()
             gist = extract_history_gist(rendered, max_len=self._max_turn_gist_words)
             if gist is not None:
                 droppable = not (_canonical_statements(rendered) or [])
-                pieces.append((gist, droppable))
+                pieces.append((gist, droppable, "extract"))
                 continue
             if self._token_counter(rendered) <= budget:
                 # No canonical anchor: the verbatim carry drops nothing, so
                 # nothing can be lost (the M15 pass-through discipline).
-                pieces.append((rendered, True))
+                pieces.append((rendered, True, "carry"))
                 continue
-            if self._escalator is None:
-                return None
-            gist = self._escalator(rendered, min(self._max_turn_gist_words, budget))
-            escalations += 1
-            if not isinstance(gist, str) or not gist.strip():
-                return None
-            pieces.append((gist.strip(), False))
+            if self._escalator is not None:
+                escalated = self._escalator(rendered, min(self._max_turn_gist_words, budget))
+                escalations += 1  # every model-tier call is metered
+                if isinstance(escalated, str) and escalated.strip():
+                    pieces.append((escalated.strip(), False, "escalated"))
+                    continue
+            # 'Oversized turn without extractable gist' (x107 on the swarm):
+            # a verbatim-prefix-truncated carry — lossy, within budget,
+            # restorable. Droppable like any non-canonical carry when the
+            # budget bites.
+            pieces.append((self._truncate_to_budget(rendered, budget), True, "truncated"))
 
-        def assemble(keep_carries: bool) -> Optional[str]:
-            selected = [text for text, droppable in pieces if keep_carries or not droppable]
+        def assemble(keep_carries: bool) -> Optional[Tuple[str, List[Tuple[str, bool, str]]]]:
+            selected = [piece for piece in pieces if keep_carries or not piece[1]]
             if canonicals:
                 # Terminal: the gist ends at the segment's last canonical
                 # statement — pieces after it are trailing non-canonical
                 # turns, kept verbatim in the archive, not in the gist.
                 last = canonicals[-1]
                 cut = -1
-                for index, text in enumerate(selected):
+                for index, (text, _, _) in enumerate(selected):
                     if last in text:
                         cut = index
                 if cut < 0:
                     return None
                 selected = selected[: cut + 1]
-            gist_text = "\n".join(selected).strip()
+            gist_text = "\n".join(text for text, _, _ in selected).strip()
             if not gist_text:
                 return None
             if self._token_counter(gist_text) > budget:
@@ -621,26 +725,52 @@ class HistoryFolder:
                     return None
             if canonicals and not gist_text.endswith(canonicals[-1]):
                 return None
-            return gist_text
+            return gist_text, selected
 
-        gist_text = assemble(keep_carries=True)
-        if gist_text is None:
+        assembled = assemble(keep_carries=True)
+        if assembled is None:
             # Over budget (or unassemblable): drop the non-canonical
-            # carries — still extractive, still zero model calls.
-            gist_text = assemble(keep_carries=False)
-        if gist_text is None and self._escalator is not None:
+            # carries — still extractive, still zero model calls (amendment
+            # 1 rule 3).
+            assembled = assemble(keep_carries=False)
+        if assembled is None and self._escalator is not None:
             # Whole-segment escalation (metered): extraction within budget
             # failed, so the model tier gists the raw segment.
             gist_text = self._escalator(source_text, budget)
             escalations += 1
-            if not isinstance(gist_text, str):
-                return None
-            gist_text = gist_text.strip()
-            if not gist_text or self._token_counter(gist_text) > budget:
-                return None
-        if gist_text is None:
-            return None
-        return gist_text, escalations
+            if isinstance(gist_text, str):
+                gist_text = gist_text.strip()
+                if gist_text and self._token_counter(gist_text) <= budget:
+                    return gist_text, escalations, self._classify_gist(
+                        gist_text, canonicals, truncated=False
+                    )
+        if assembled is not None:
+            gist_text, used = assembled
+            truncated = any(kind == "truncated" for _, _, kind in used)
+            return gist_text, escalations, self._classify_gist(
+                gist_text, canonicals, truncated=truncated
+            )
+        # No budgetable extractable structure at all (amendment 1 rule 4):
+        # the gist is the source's verbatim prefix truncated to budget —
+        # always within budget, always restorable.
+        return (
+            self._truncate_to_budget(source_text, budget),
+            escalations,
+            GIST_TIER_TRUNCATED,
+        )
+
+    @staticmethod
+    def _classify_gist(gist_text: str, canonicals: List[str], *, truncated: bool) -> str:
+        """The gist-tier tag for the receipt/metrics (amendment 1 rule 3)."""
+        if truncated or gist_text.rstrip().endswith(TRUNCATION_MARKER):
+            return GIST_TIER_TRUNCATED
+        if (
+            canonicals
+            and all(statement in gist_text for statement in canonicals)
+            and gist_text.endswith(canonicals[-1])
+        ):
+            return GIST_TIER_CANONICAL
+        return GIST_TIER_COMPRESSED
 
     # ------------------------------------------------------------------
     # rendering (the KV-cache-stable prompt section)
@@ -691,10 +821,18 @@ class HistoryFolder:
     # metrics surface (the health-endpoint dict)
     # ------------------------------------------------------------------
     def metrics(self) -> Dict:
-        """Per-session and total fold metrics, as a plain dict."""
+        """Per-session and total fold metrics, as a plain dict.
+
+        Amendment 1: per-session counters carry ``gist_tiers`` (the new
+        taxonomy: ``canonical`` / ``compressed`` / ``truncated``) and
+        ``decline_reasons`` — only ``receipt_failure`` / ``archive_failure``
+        can increment; the retired v3 decline reasons stay as zero-valued
+        aliases for one version so the swarm's reasons.json parser doesn't
+        break.
+        """
         with self._lock:
             sessions: Dict[str, Dict] = {}
-            totals = {
+            flat_totals = {
                 "turns_ingested": 0,
                 "folds_applied": 0,
                 "folds_declined": 0,
@@ -703,13 +841,24 @@ class HistoryFolder:
                 "tokens_folded_away": 0,
                 "restoration_hits": 0,
             }
+            tier_totals = {tier: 0 for tier in GIST_TIERS}
+            reason_totals = {reason: 0 for reason in DECLINE_REASONS}
             for session_id, session in self._sessions.items():
                 counters = dict(session.metrics)
+                counters["gist_tiers"] = dict(session.gist_tiers)
+                counters["decline_reasons"] = dict(session.decline_reasons)
                 counters["gist_blocks"] = len(session.folds)
                 counters["verbatim_tail_turns"] = len(session.turns) - session.fold_boundary
                 sessions[session_id] = counters
-                for key in totals:
-                    totals[key] += counters[key]
+                for key in flat_totals:
+                    flat_totals[key] += counters[key]
+                for tier in tier_totals:
+                    tier_totals[tier] += session.gist_tiers[tier]
+                for reason in reason_totals:
+                    reason_totals[reason] += session.decline_reasons[reason]
+            totals: Dict[str, object] = dict(flat_totals)
+            totals["gist_tiers"] = tier_totals
+            totals["decline_reasons"] = reason_totals
             return {
                 "schema_version": FOLD_METRICS_SCHEMA,
                 "cadence": {

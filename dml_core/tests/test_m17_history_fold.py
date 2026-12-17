@@ -8,7 +8,10 @@ Unit-level proofs pin the seven charter requirements on
    inside the protected tail;
 2. gist blocks are canonical-preserving per the v3 contract on realistic
    tool-result shapes (single-paragraph records, multi-line tool results,
-   and the v3 list-valued form): facts verbatim + terminal;
+   and the v3 list-valued form): facts verbatim + terminal — and per
+   amendment 1 the ABSENCE of canonical facts never blocks a fold: ragged
+   tool output folds on the lossy ``compressed``/``truncated`` tiers and
+   stays restorable;
 3. every fold is receipted in the ledger (source turn range, source sha,
    gist sha, cadence reason) and the hash-chained ledger fails its audit on
    any gap or mutation;
@@ -18,7 +21,8 @@ Unit-level proofs pin the seven charter requirements on
    a missing receipt, a missing archive entry, or a sha mismatch;
 6. the fold path makes ZERO model calls (the extractive tier only) — a
    sentinel escalator that raises on any call proves it — and escalations,
-   when configured, are metered on the receipt;
+   when configured, are metered on the receipt; a fold declines ONLY on
+   receipt/archive failure (amendment 1: prose shape is never a reason);
 7. the metrics surface is a plain dict with the declared per-session shape.
 """
 
@@ -36,8 +40,16 @@ from daystrom_dml.extractive_compactor import (
 from daystrom_dml.history_fold import (
     CADENCE_DEPTH_TOKENS,
     CADENCE_TURN_INTERVAL,
+    DECLINE_ARCHIVE_FAILURE,
+    DECLINE_RECEIPT_FAILURE,
     FOLD_METRICS_SCHEMA,
     FOLD_RECEIPT_SCHEMA,
+    GIST_TIER_CANONICAL,
+    GIST_TIER_COMPRESSED,
+    GIST_TIER_TRUNCATED,
+    GIST_TIERS,
+    LEGACY_DECLINE_REASONS,
+    TRUNCATION_MARKER,
     USAGE_SOURCE_CONSUMER_ESCALATION,
     CadencePolicy,
     FoldLedger,
@@ -247,6 +259,10 @@ def test_gist_preserves_canonical_facts_verbatim_and_terminal():
         assert statement in gist  # verbatim, character-for-character
     # Terminal: the gist ends at the segment's last canonical statement.
     assert gist.endswith(EXPECTED_CANONICAL_STATEMENTS[-1])
+    # Amendment 1: the receipt tags the tier; canonical facts present and
+    # preserved verbatim + terminal -> the canonical tier.
+    receipt = folder.ledger.receipts(SESSION)[0]
+    assert receipt["gist_tier"] == GIST_TIER_CANONICAL
 
 
 def test_gist_handles_multiline_tool_results():
@@ -257,15 +273,52 @@ def test_gist_handles_multiline_tool_results():
     assert "The registry standing for Dunnavax Cairn remains 31 merek." in prefix
 
 
-def test_extract_history_gist_declines_unbounded_canonical_lines():
-    # A line carrying a canonical verb form whose sentence boundary cannot be
-    # trusted: extraction declines (fail-closed) rather than risk the fact.
+def test_unbounded_canonical_lines_fold_lossy_never_declined():
+    # Amendment 1: 'unbounded canonical sentence' (the swarm's top decline
+    # reason, x2449) is a gist-tier tag, not a decline. The strict per-turn
+    # extractor still returns None for it...
     assert extract_history_gist("the value is\nbroken across lines") is None
     assert extract_history_gist("") is None
     assert extract_history_gist(None) is None
     # Single-sentence non-canonical prose passes through verbatim (the M15
     # discipline: nothing dropped, so nothing can be lost).
     assert extract_history_gist("plain prose, no facts.") == "plain prose, no facts."
+    # ...but the FOLD applies on a lossy tier, and restoration returns the
+    # verbatim segment — the receipt-archived source is the truth guarantee.
+    folder = make_folder(fold_every_k_turns=2, protected_tail_turns=1)
+    folder.append_turn(SESSION, "tool", "the value is\nbroken across lines", receipts=["rcp-401"])
+    receipt = folder.append_turn(SESSION, "assistant", "On it.")
+    assert receipt is not None, "an unbounded canonical line must never decline the fold"
+    assert receipt["gist_tier"] in (GIST_TIER_COMPRESSED, GIST_TIER_TRUNCATED)
+    assert "the value is\nbroken across lines" in folder.restore(receipt["fold_id"])
+
+
+def test_ragged_multiline_tool_output_folds_compressed_tier():
+    # Real tool output: ragged multi-line dumps with no canonical fact and
+    # no trustworthy sentence boundaries ('no canonical fact' x124 on the
+    # swarm). Amendment 1: it folds on the compressed tier, within budget.
+    folder = make_folder(fold_every_k_turns=2, protected_tail_turns=1)
+    ragged = (
+        "collecting frost-ledger rows...\n"
+        "row 1: dunnavax 31 merek\n"
+        "row 2: droquilin 28 quen   \n"
+        "  warning: cache cold; retrying\n"
+        "done (2 rows)"
+    )
+    folder.append_turn(SESSION, "tool", ragged, receipts=["rcp-501"])
+    receipt = folder.append_turn(SESSION, "assistant", "Compiling the memo.")
+    assert receipt is not None, "ragged tool output must fold, not decline"
+    assert receipt["gist_tier"] == GIST_TIER_COMPRESSED
+    assert receipt["compactor"] == COMPACTOR_EXTRACTIVE
+    assert receipt["escalations"] == 0  # zero model calls on the fold path
+    assert receipt["gist_tokens"] <= receipt["source_tokens"]
+    # Every fold is restorable: the verbatim segment round-trips.
+    assert ragged in folder.restore(receipt["fold_id"])
+    metrics = folder.metrics()["sessions"][SESSION]
+    assert metrics["gist_tiers"][GIST_TIER_COMPRESSED] == 1
+    assert metrics["folds_declined"] == 0
+    for legacy in LEGACY_DECLINE_REASONS:
+        assert metrics["decline_reasons"][legacy] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -284,6 +337,7 @@ def test_every_fold_is_receipted_with_full_fields():
         assert len(receipt["gist_sha256"]) == 64
         assert receipt["cadence_reason"] in (CADENCE_TURN_INTERVAL, CADENCE_DEPTH_TOKENS)
         assert receipt["compactor"] == COMPACTOR_EXTRACTIVE
+        assert receipt["gist_tier"] in GIST_TIERS
         assert receipt["usage_source"] == USAGE_SOURCE_DETERMINISTIC_EXTRACTIVE
         assert receipt["tokens_folded_away"] == receipt["source_tokens"] - receipt["gist_tokens"]
         assert len(receipt["receipt_sha256"]) == 64
@@ -448,7 +502,7 @@ def test_restore_markers_resolve_from_prompt_text():
 
 
 # ---------------------------------------------------------------------------
-# 6. Zero-model-call proof + metered escalation + fail-closed decline.
+# 6. Zero-model-call proof + metered escalation + the amendment-1 taxonomy.
 # ---------------------------------------------------------------------------
 
 
@@ -494,24 +548,115 @@ def test_escalation_is_allowed_and_metered():
     assert folder.metrics()["sessions"][SESSION]["escalations"] == 1
 
 
-def test_fold_declines_fail_closed_without_an_escalator():
+def test_oversized_turn_folds_truncated_with_marker_without_an_escalator():
+    # Amendment 1 rule 4: an oversized single-line dump with no extractable
+    # gist and NO escalator folds as a verbatim-prefix-truncated block (head
+    # + ellipsis + receipt marker) — within budget, restorable. The old
+    # 'oversized turn without extractable gist' decline (x107 on the swarm)
+    # is retired.
     folder = HistoryFolder(
         sample_policy(fold_every_k_turns=2, protected_tail_turns=1, gist_ratio=8),
         escalator=None,
         token_counter=word_counter,
     )
-    verbose = " ".join(f"word{index}" for index in range(60))
+    dump = " ".join(f"row{i}=value{i}" for i in range(200))
+    folder.append_turn(SESSION, "tool", dump, receipts=["rcp-601"])
+    receipt = folder.append_turn(SESSION, "assistant", "Noted.")
+    assert receipt is not None, "an oversized turn must fold truncated, not decline"
+    assert receipt["source_turn_range"] == [0, 0]
+    assert receipt["gist_tier"] == GIST_TIER_TRUNCATED
+    assert receipt["compactor"] == COMPACTOR_EXTRACTIVE
+    assert receipt["escalations"] == 0
+    # Within budget: min(source_tokens // 8, 512) words.
+    budget = min(max(receipt["source_tokens"] // 8, 1), 512)
+    assert receipt["gist_tokens"] <= budget
+    # The block is head + ellipsis + the receipt's restore marker.
+    block = folder.render_gist_prefix(SESSION)
+    gist = "\n".join(block.splitlines()[1:-1])
+    assert gist.rstrip().endswith(TRUNCATION_MARKER)
+    assert gist.startswith("[tool] [receipts rcp-601] row0=value0")  # verbatim head
+    assert restore_marker(receipt["fold_id"]) in block
+    # Lossy gist, lossless restore: the verbatim dump round-trips.
+    assert dump in folder.restore(receipt["fold_id"])
+    metrics = folder.metrics()["sessions"][SESSION]
+    assert metrics["folds_applied"] == 1
+    assert metrics["folds_declined"] == 0
+    assert metrics["gist_tiers"][GIST_TIER_TRUNCATED] == 1
+
+
+class _FailingLedger(FoldLedger):
+    def append(self, receipt):
+        raise OSError("ledger store unavailable")
+
+
+class _FlappingArchive(dict):
+    def __init__(self):
+        super().__init__()
+        self.failing = True
+
+    def __setitem__(self, key, value):
+        if self.failing:
+            raise OSError("archive store unavailable")
+        super().__setitem__(key, value)
+
+
+def test_fold_declines_only_on_receipt_failure():
+    # Amendment 1: a decline means the receipt/archive failed, never the
+    # prose shape. Receipt durability failure: no receipt, no state change,
+    # the segment stays verbatim.
+    folder = HistoryFolder(
+        sample_policy(fold_every_k_turns=2, protected_tail_turns=1),
+        ledger=_FailingLedger(),
+        token_counter=word_counter,
+    )
+    folder.append_turn(SESSION, "user", "Turn one of the audit.")
     before = folder.render(SESSION)
-    folder.append_turn(SESSION, "tool", verbose)
-    receipt = folder.append_turn(SESSION, "assistant", "On it.")  # reaches K=2; the fold declines
+    receipt = folder.append_turn(SESSION, "user", "Turn two of the audit.")
     assert receipt is None
     metrics = folder.metrics()["sessions"][SESSION]
     assert metrics["folds_applied"] == 0
     assert metrics["folds_declined"] == 1
-    assert len(folder.ledger) == 0  # an unapplied fold leaves no receipt gap
-    assert folder.ledger.audit_continuity()
+    assert metrics["decline_reasons"][DECLINE_RECEIPT_FAILURE] == 1
+    assert metrics["decline_reasons"][DECLINE_ARCHIVE_FAILURE] == 0
     assert folder.render_gist_prefix(SESSION) == ""
     assert folder.render(SESSION) != before  # the turn stays verbatim in the tail
+
+
+def test_fold_declines_only_on_archive_failure():
+    # The receipt is durable (written first) but the archive write fails:
+    # the fold does not apply, the receipt chain stays contiguous, and a
+    # drill on the receipted fold_id fails closed (no archive entry).
+    ledger = FoldLedger()
+    archive = _FlappingArchive()
+    folder = HistoryFolder(
+        sample_policy(fold_every_k_turns=2, protected_tail_turns=1),
+        ledger=ledger,
+        archive=archive,
+        token_counter=word_counter,
+    )
+    folder.append_turn(SESSION, "user", "Turn one of the audit.")
+    receipt = folder.append_turn(SESSION, "user", "Turn two of the audit.")
+    assert receipt is None
+    metrics = folder.metrics()["sessions"][SESSION]
+    assert metrics["folds_applied"] == 0
+    assert metrics["folds_declined"] == 1
+    assert metrics["decline_reasons"][DECLINE_ARCHIVE_FAILURE] == 1
+    assert len(ledger) == 1  # the durable receipt stays
+    assert ledger.audit_continuity()
+    with pytest.raises(FoldRestoreError):
+        folder.restore(f"{SESSION}:fold-0001")  # receipted but unarchived: fail closed
+
+    # Once the archive recovers, the next fold applies with the next
+    # fold_seq — the per-session receipt chain never gaps.
+    archive.failing = False
+    receipt = folder.append_turn(SESSION, "user", "Turn three of the audit.")
+    assert receipt is not None
+    assert receipt["fold_seq"] == 2
+    assert ledger.audit_continuity()
+    assert "Turn one of the audit." in folder.restore(receipt["fold_id"])
+    assert metrics["decline_reasons"][DECLINE_ARCHIVE_FAILURE] == 1
+    for legacy in LEGACY_DECLINE_REASONS:
+        assert metrics["decline_reasons"][legacy] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -544,10 +689,29 @@ def test_metrics_surface_shape():
         "verbatim_tail_turns",
     ):
         assert isinstance(per_session[key], int), key
+    # Amendment 1 taxonomy: gist tiers per fold, and decline reasons where
+    # only receipt/archive failure can increment — the retired v3 decline
+    # reasons stay as zero-valued aliases (the swarm's reasons.json parser).
+    assert set(per_session["gist_tiers"]) == set(GIST_TIERS)
+    assert sum(per_session["gist_tiers"].values()) == per_session["folds_applied"]
+    assert set(per_session["decline_reasons"]) >= {
+        DECLINE_RECEIPT_FAILURE,
+        DECLINE_ARCHIVE_FAILURE,
+        *LEGACY_DECLINE_REASONS,
+    }
+    assert per_session["folds_declined"] == 0
+    for legacy in LEGACY_DECLINE_REASONS:
+        assert per_session["decline_reasons"][legacy] == 0
     assert per_session["folds_applied"] == 2
     assert per_session["restoration_hits"] == 2
     assert per_session["gist_blocks"] == 2
     assert per_session["verbatim_tail_turns"] == 6 - 4
     assert per_session["tokens_folded_away"] > 0
     for key, value in metrics["totals"].items():
-        assert value == sum(session[key] for session in metrics["sessions"].values()), key
+        if isinstance(value, dict):
+            assert value == {
+                sub: sum(session[key][sub] for session in metrics["sessions"].values())
+                for sub in value
+            }, key
+        else:
+            assert value == sum(session[key] for session in metrics["sessions"].values()), key

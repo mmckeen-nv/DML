@@ -9,6 +9,7 @@ error) and fail CLOSED on restoration.
 """
 
 import json
+import sys
 
 import pytest
 
@@ -125,8 +126,10 @@ def test_fold_history_disabled_is_noop():
     assert folder.ingest_calls == []
 
 
-def test_fold_history_missing_engine_is_noop():
+def test_fold_history_missing_engine_is_noop(monkeypatch):
+    # The engine is genuinely absent (import fails) — not merely declining.
     provider = _provider(None, enabled=True)
+    monkeypatch.setitem(sys.modules, "daystrom_dml.history_fold", None)
     result = provider.fold_history(_messages())
     assert result["prompt_block"] == "" and result["tail_start"] == 0
 
