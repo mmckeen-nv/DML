@@ -1,0 +1,1404 @@
+{
+  "artifact": "m16-r2-fix2-worker-smoke",
+  "date": "2026-12-16",
+  "scope": "Re-distill run-1 cold events (26, from data/m16-battery-evidence/cold/store_snapshot.jsonl) into a schema-v2 structured extractive recipe via live vllm-small qwen3-4b; verify verbatim provenance.",
+  "backend": {
+    "backend": "openai",
+    "base_url": "http://192.168.50.133:8000/v1",
+    "model": "qwen3-4b",
+    "temperature": 0.0
+  },
+  "worker_result": {
+    "ok": true,
+    "distilled": true,
+    "dry_run": false,
+    "backend": "openai",
+    "model": "qwen3-4b",
+    "prompt_template_sha256": "65c7dddb767e9e2c8831974c21490c9ce21799ccf2a76b02f5effbd9be6e16fe",
+    "task_family": "mixed:3ab0ce4fbdb4",
+    "distillation_mode": "fresh",
+    "recipe_schema": "dml.m16.tool-cookbook-recipe.v2",
+    "glue_source": "fallback",
+    "glue": {
+      "domain": "mixed:3ab0ce4fbdb4",
+      "purpose": "Distilled from 26 receipted tool-call event(s) on execute_code, patch, read_file, terminal, write_file: 23 worked, 3 failed or blocked.",
+      "when_to_use": "When a future task matches the mixed:3ab0ce4fbdb4 domain.",
+      "reuse_guidance": [],
+      "glue_source": "fallback"
+    },
+    "worked_steps": [
+      {
+        "event_ids": [
+          "2"
+        ],
+        "tool": "terminal",
+        "outcome": "success",
+        "kind": "command",
+        "action": "grep -c ' ERROR ' app.log && grep ' ERROR ' app.log | awk '{print $3}' | sort | uniq -c | awk '{print $2 \": \" $1}'",
+        "exit_code": 0,
+        "detail": "",
+        "citable": true
+      },
+      {
+        "event_ids": [
+          "3"
+        ],
+        "tool": "write_file",
+        "outcome": "success",
+        "kind": "path",
+        "action": "report.md",
+        "exit_code": null,
+        "detail": "",
+        "citable": false
+      },
+      {
+        "event_ids": [
+          "5"
+        ],
+        "tool": "terminal",
+        "outcome": "success",
+        "kind": "command",
+        "action": "python3 -c \" import csv from collections import defaultdict stats = defaultdict(lambda: {'count': 0, 'sum': 0.0, 'max': float('-inf')}) with open('readings.",
+        "exit_code": 0,
+        "detail": "",
+        "citable": true
+      },
+      {
+        "event_ids": [
+          "8"
+        ],
+        "tool": "terminal",
+        "outcome": "success",
+        "kind": "command",
+        "action": "python3 -c \" import json, re with open('legacy.ini') as f: content = f.read() result = {} current_section = None for line in content.splitlines(): line = line.",
+        "exit_code": 0,
+        "detail": "",
+        "citable": true
+      },
+      {
+        "event_ids": [
+          "9"
+        ],
+        "tool": "terminal",
+        "outcome": "success",
+        "kind": "command",
+        "action": "find . -type f | sort",
+        "exit_code": 0,
+        "detail": "",
+        "citable": true
+      },
+      {
+        "event_ids": [
+          "10"
+        ],
+        "tool": "terminal",
+        "outcome": "success",
+        "kind": "command",
+        "action": "grep -rn 'TODO' .",
+        "exit_code": 0,
+        "detail": "",
+        "citable": true
+      },
+      {
+        "event_ids": [
+          "11"
+        ],
+        "tool": "terminal",
+        "outcome": "success",
+        "kind": "command",
+        "action": "python3 -c \" import json from collections import OrderedDict # Read records, preserve order to keep last occurrence records = OrderedDict() with open('records.",
+        "exit_code": 0,
+        "detail": "",
+        "citable": true
+      },
+      {
+        "event_ids": [
+          "12"
+        ],
+        "tool": "terminal",
+        "outcome": "success",
+        "kind": "command",
+        "action": "ls -la photos/ && cat index.json",
+        "exit_code": null,
+        "detail": "",
+        "citable": true
+      },
+      {
+        "event_ids": [
+          "13"
+        ],
+        "tool": "write_file",
+        "outcome": "success",
+        "kind": "path",
+        "action": "rename_photos.py",
+        "exit_code": null,
+        "detail": "",
+        "citable": false
+      },
+      {
+        "event_ids": [
+          "14"
+        ],
+        "tool": "terminal",
+        "outcome": "success",
+        "kind": "command",
+        "action": "python3 rename_photos.py",
+        "exit_code": null,
+        "detail": "",
+        "citable": true
+      },
+      {
+        "event_ids": [
+          "15"
+        ],
+        "tool": "terminal",
+        "outcome": "success",
+        "kind": "command",
+        "action": "rm rename_photos.py",
+        "exit_code": 0,
+        "detail": "",
+        "citable": true
+      },
+      {
+        "event_ids": [
+          "16",
+          "17"
+        ],
+        "tool": "patch",
+        "outcome": "success",
+        "kind": "path",
+        "action": "calc.py",
+        "exit_code": null,
+        "detail": "",
+        "citable": false
+      },
+      {
+        "event_ids": [
+          "18"
+        ],
+        "tool": "terminal",
+        "outcome": "success",
+        "kind": "command",
+        "action": "python3 -m unittest test_calc.py",
+        "exit_code": 0,
+        "detail": "",
+        "citable": true
+      },
+      {
+        "event_ids": [
+          "21"
+        ],
+        "tool": "terminal",
+        "outcome": "success",
+        "kind": "command",
+        "action": "python3 -c \" from collections import Counter import glob counts = Counter() total = 0 for f in glob.glob('logs/shard_*.log'): with open(f) as fh: for line in fh: parts = line.",
+        "exit_code": 0,
+        "detail": "",
+        "citable": true
+      },
+      {
+        "event_ids": [
+          "22"
+        ],
+        "tool": "terminal",
+        "outcome": "success",
+        "kind": "command",
+        "action": "python3 -c \" import sys, os, json, glob # Count .txt files directly in current directory txt_files = [f for f in os.listdir('.') if f.endswith('.txt') and os.path.",
+        "exit_code": 0,
+        "detail": "",
+        "citable": true
+      },
+      {
+        "event_ids": [
+          "24"
+        ],
+        "tool": "terminal",
+        "outcome": "success",
+        "kind": "command",
+        "action": "python3 -c \" import json with open('base.json') as f: base = json.load(f) with open('override.json') as f: override = json.",
+        "exit_code": 0,
+        "detail": "",
+        "citable": true
+      },
+      {
+        "event_ids": [
+          "28"
+        ],
+        "tool": "terminal",
+        "outcome": "success",
+        "kind": "command",
+        "action": "python3 acme_etl.py convert data.csv clean.json --in-delim ,",
+        "exit_code": 0,
+        "detail": "",
+        "citable": true
+      },
+      {
+        "event_ids": [
+          "29"
+        ],
+        "tool": "terminal",
+        "outcome": "success",
+        "kind": "command",
+        "action": "cat clean.json",
+        "exit_code": null,
+        "detail": "",
+        "citable": true
+      },
+      {
+        "event_ids": [
+          "30"
+        ],
+        "tool": "terminal",
+        "outcome": "success",
+        "kind": "command",
+        "action": "python3 acme_etl.py aggregate readings.json stats.json && cat stats.json",
+        "exit_code": 0,
+        "detail": "",
+        "citable": true
+      },
+      {
+        "event_ids": [
+          "34"
+        ],
+        "tool": "terminal",
+        "outcome": "success",
+        "kind": "command",
+        "action": "cat corpus/doc_0.txt corpus/doc_1.txt corpus/doc_2.txt corpus/doc_3.txt",
+        "exit_code": null,
+        "detail": "",
+        "citable": true
+      },
+      {
+        "event_ids": [
+          "35"
+        ],
+        "tool": "terminal",
+        "outcome": "success",
+        "kind": "command",
+        "action": "wc -w corpus/doc_0.txt corpus/doc_1.txt corpus/doc_2.txt corpus/doc_3.txt",
+        "exit_code": 0,
+        "detail": "",
+        "citable": true
+      },
+      {
+        "event_ids": [
+          "36"
+        ],
+        "tool": "terminal",
+        "outcome": "success",
+        "kind": "command",
+        "action": "python3 -c \" import json, glob from collections import Counter files = {} all_words = [] for path in sorted(glob.glob('corpus/doc_*.txt')): with open(path) as f: words = f.read().",
+        "exit_code": 0,
+        "detail": "",
+        "citable": true
+      }
+    ],
+    "gotchas": [
+      {
+        "event_ids": [
+          "a5882c6f7e287196"
+        ],
+        "tool": "read_file",
+        "outcome": "failure",
+        "kind": "path",
+        "action": "app.log",
+        "exit_code": null,
+        "detail": "",
+        "citable": false
+      },
+      {
+        "event_ids": [
+          "1"
+        ],
+        "tool": "execute_code",
+        "outcome": "failure",
+        "kind": "none",
+        "action": "",
+        "exit_code": null,
+        "detail": "BLOCKED: execute_code runs arbitrary local Python (including subprocess calls that bypass shell-string approval checks). Single-query mode (-q) runs without a user present to approve it. Use normal to",
+        "citable": false
+      },
+      {
+        "event_ids": [
+          "27"
+        ],
+        "tool": "read_file",
+        "outcome": "failure",
+        "kind": "path",
+        "action": "acme_etl.py",
+        "exit_code": null,
+        "detail": "",
+        "citable": false
+      }
+    ],
+    "step_provenance": [
+      {
+        "section": "worked",
+        "line": "`grep -c ' ERROR ' app.log && grep ' ERROR ' app.log | awk '{print $3}' | sort | uniq -c | awk '{print $2 \": \" $1}'` — worked (exit_code=0) [event:2]",
+        "verbatim_action": "grep -c ' ERROR ' app.log && grep ' ERROR ' app.log | awk '{print $3}' | sort | uniq -c | awk '{print $2 \": \" $1}'",
+        "citable": true,
+        "event_ids": [
+          "2"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "write_file path=report.md — worked [event:3]",
+        "verbatim_action": "report.md",
+        "citable": false,
+        "event_ids": [
+          "3"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "`python3 -c \" import csv from collections import defaultdict stats = defaultdict(lambda: {'count': 0, 'sum': 0.0, 'max': float('-inf')}) with open('readings.` — worked (exit_code=0) [event:5]",
+        "verbatim_action": "python3 -c \" import csv from collections import defaultdict stats = defaultdict(lambda: {'count': 0, 'sum': 0.0, 'max': float('-inf')}) with open('readings.",
+        "citable": true,
+        "event_ids": [
+          "5"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "`python3 -c \" import json, re with open('legacy.ini') as f: content = f.read() result = {} current_section = None for line in content.splitlines(): line = line.` — worked (exit_code=0) [event:8]",
+        "verbatim_action": "python3 -c \" import json, re with open('legacy.ini') as f: content = f.read() result = {} current_section = None for line in content.splitlines(): line = line.",
+        "citable": true,
+        "event_ids": [
+          "8"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "`find . -type f | sort` — worked (exit_code=0) [event:9]",
+        "verbatim_action": "find . -type f | sort",
+        "citable": true,
+        "event_ids": [
+          "9"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "`grep -rn 'TODO' .` — worked (exit_code=0) [event:10]",
+        "verbatim_action": "grep -rn 'TODO' .",
+        "citable": true,
+        "event_ids": [
+          "10"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "`python3 -c \" import json from collections import OrderedDict # Read records, preserve order to keep last occurrence records = OrderedDict() with open('records.` — worked (exit_code=0) [event:11]",
+        "verbatim_action": "python3 -c \" import json from collections import OrderedDict # Read records, preserve order to keep last occurrence records = OrderedDict() with open('records.",
+        "citable": true,
+        "event_ids": [
+          "11"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "`ls -la photos/ && cat index.json` — worked [event:12]",
+        "verbatim_action": "ls -la photos/ && cat index.json",
+        "citable": true,
+        "event_ids": [
+          "12"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "write_file path=rename_photos.py — worked [event:13]",
+        "verbatim_action": "rename_photos.py",
+        "citable": false,
+        "event_ids": [
+          "13"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "`python3 rename_photos.py` — worked [event:14]",
+        "verbatim_action": "python3 rename_photos.py",
+        "citable": true,
+        "event_ids": [
+          "14"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "`rm rename_photos.py` — worked (exit_code=0) [event:15]",
+        "verbatim_action": "rm rename_photos.py",
+        "citable": true,
+        "event_ids": [
+          "15"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "patch path=calc.py — worked [events:16,17]",
+        "verbatim_action": "calc.py",
+        "citable": false,
+        "event_ids": [
+          "16",
+          "17"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "`python3 -m unittest test_calc.py` — worked (exit_code=0) [event:18]",
+        "verbatim_action": "python3 -m unittest test_calc.py",
+        "citable": true,
+        "event_ids": [
+          "18"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "`python3 -c \" from collections import Counter import glob counts = Counter() total = 0 for f in glob.glob('logs/shard_*.log'): with open(f) as fh: for line in fh: parts = line.` — worked (exit_code=0) [event:21]",
+        "verbatim_action": "python3 -c \" from collections import Counter import glob counts = Counter() total = 0 for f in glob.glob('logs/shard_*.log'): with open(f) as fh: for line in fh: parts = line.",
+        "citable": true,
+        "event_ids": [
+          "21"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "`python3 -c \" import sys, os, json, glob # Count .txt files directly in current directory txt_files = [f for f in os.listdir('.') if f.endswith('.txt') and os.path.` — worked (exit_code=0) [event:22]",
+        "verbatim_action": "python3 -c \" import sys, os, json, glob # Count .txt files directly in current directory txt_files = [f for f in os.listdir('.') if f.endswith('.txt') and os.path.",
+        "citable": true,
+        "event_ids": [
+          "22"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "`python3 -c \" import json with open('base.json') as f: base = json.load(f) with open('override.json') as f: override = json.` — worked (exit_code=0) [event:24]",
+        "verbatim_action": "python3 -c \" import json with open('base.json') as f: base = json.load(f) with open('override.json') as f: override = json.",
+        "citable": true,
+        "event_ids": [
+          "24"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "`python3 acme_etl.py convert data.csv clean.json --in-delim ,` — worked (exit_code=0) [event:28]",
+        "verbatim_action": "python3 acme_etl.py convert data.csv clean.json --in-delim ,",
+        "citable": true,
+        "event_ids": [
+          "28"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "`cat clean.json` — worked [event:29]",
+        "verbatim_action": "cat clean.json",
+        "citable": true,
+        "event_ids": [
+          "29"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "`python3 acme_etl.py aggregate readings.json stats.json && cat stats.json` — worked (exit_code=0) [event:30]",
+        "verbatim_action": "python3 acme_etl.py aggregate readings.json stats.json && cat stats.json",
+        "citable": true,
+        "event_ids": [
+          "30"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "`cat corpus/doc_0.txt corpus/doc_1.txt corpus/doc_2.txt corpus/doc_3.txt` — worked [event:34]",
+        "verbatim_action": "cat corpus/doc_0.txt corpus/doc_1.txt corpus/doc_2.txt corpus/doc_3.txt",
+        "citable": true,
+        "event_ids": [
+          "34"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "`wc -w corpus/doc_0.txt corpus/doc_1.txt corpus/doc_2.txt corpus/doc_3.txt` — worked (exit_code=0) [event:35]",
+        "verbatim_action": "wc -w corpus/doc_0.txt corpus/doc_1.txt corpus/doc_2.txt corpus/doc_3.txt",
+        "citable": true,
+        "event_ids": [
+          "35"
+        ]
+      },
+      {
+        "section": "worked",
+        "line": "`python3 -c \" import json, glob from collections import Counter files = {} all_words = [] for path in sorted(glob.glob('corpus/doc_*.txt')): with open(path) as f: words = f.read().` — worked (exit_code=0) [event:36]",
+        "verbatim_action": "python3 -c \" import json, glob from collections import Counter files = {} all_words = [] for path in sorted(glob.glob('corpus/doc_*.txt')): with open(path) as f: words = f.read().",
+        "citable": true,
+        "event_ids": [
+          "36"
+        ]
+      },
+      {
+        "section": "gotchas",
+        "line": "read_file path=app.log — failure [event:a5882c6f7e287196]",
+        "verbatim_action": "app.log",
+        "citable": false,
+        "event_ids": [
+          "a5882c6f7e287196"
+        ]
+      },
+      {
+        "section": "gotchas",
+        "line": "execute_code call — failure: BLOCKED: execute_code runs arbitrary local Python (including subprocess calls that bypass shell-string approval checks). Single-query mode (-q) runs without a user present to approve it. Use normal to [event:1]",
+        "verbatim_action": "",
+        "citable": false,
+        "event_ids": [
+          "1"
+        ]
+      },
+      {
+        "section": "gotchas",
+        "line": "read_file path=acme_etl.py — failure [event:27]",
+        "verbatim_action": "acme_etl.py",
+        "citable": false,
+        "event_ids": [
+          "27"
+        ]
+      }
+    ],
+    "supersedes_recipe_ids": [],
+    "confidence": 0.5,
+    "reuse_count": 0,
+    "consolidation_count": 0,
+    "usage": {
+      "input_tokens": 5027,
+      "output_tokens": 211,
+      "usage_source": "consumer"
+    },
+    "metering": {
+      "schema_version": "dml.m16.cookbook-distillation-usage.v1",
+      "recorded_at": 1797488193,
+      "bucket": "maintenance",
+      "phase": "cookbook-distillation",
+      "ok": true,
+      "dry_run": false,
+      "backend": "openai",
+      "model_id": "qwen3-4b",
+      "prompt_template_sha256": "65c7dddb767e9e2c8831974c21490c9ce21799ccf2a76b02f5effbd9be6e16fe",
+      "input_tokens": 5027,
+      "output_tokens": 211,
+      "usage_source": "consumer",
+      "event_count": 26,
+      "source_event_ids": [
+        "a5882c6f7e287196",
+        "1",
+        "2",
+        "3",
+        "5",
+        "8",
+        "9",
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18",
+        "21",
+        "22",
+        "24",
+        "27",
+        "28",
+        "29",
+        "30",
+        "34",
+        "35",
+        "36"
+      ],
+      "task_family": "mixed:3ab0ce4fbdb4",
+      "distillation_mode": "fresh"
+    },
+    "event_count": 26,
+    "source_event_ids": [
+      "a5882c6f7e287196",
+      "1",
+      "2",
+      "3",
+      "5",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15",
+      "16",
+      "17",
+      "18",
+      "21",
+      "22",
+      "24",
+      "27",
+      "28",
+      "29",
+      "30",
+      "34",
+      "35",
+      "36"
+    ],
+    "cookbook": "# Tool Cookbook\n\n## Domain / Application\nmixed:3ab0ce4fbdb4: Distilled from 26 receipted tool-call event(s) on execute_code, patch, read_file, terminal, write_file: 23 worked, 3 failed or blocked.\n\n## Worked\n- `grep -c ' ERROR ' app.log && grep ' ERROR ' app.log | awk '{print $3}' | sort | uniq -c | awk '{print $2 \": \" $1}'` — worked (exit_code=0) [event:2]\n- write_file path=report.md — worked [event:3]\n- `python3 -c \" import csv from collections import defaultdict stats = defaultdict(lambda: {'count': 0, 'sum': 0.0, 'max': float('-inf')}) with open('readings.` — worked (exit_code=0) [event:5]\n- `python3 -c \" import json, re with open('legacy.ini') as f: content = f.read() result = {} current_section = None for line in content.splitlines(): line = line.` — worked (exit_code=0) [event:8]\n- `find . -type f | sort` — worked (exit_code=0) [event:9]\n- `grep -rn 'TODO' .` — worked (exit_code=0) [event:10]\n- `python3 -c \" import json from collections import OrderedDict # Read records, preserve order to keep last occurrence records = OrderedDict() with open('records.` — worked (exit_code=0) [event:11]\n- `ls -la photos/ && cat index.json` — worked [event:12]\n- write_file path=rename_photos.py — worked [event:13]\n- `python3 rename_photos.py` — worked [event:14]\n- `rm rename_photos.py` — worked (exit_code=0) [event:15]\n- patch path=calc.py — worked [events:16,17]\n- `python3 -m unittest test_calc.py` — worked (exit_code=0) [event:18]\n- `python3 -c \" from collections import Counter import glob counts = Counter() total = 0 for f in glob.glob('logs/shard_*.log'): with open(f) as fh: for line in fh: parts = line.` — worked (exit_code=0) [event:21]\n- `python3 -c \" import sys, os, json, glob # Count .txt files directly in current directory txt_files = [f for f in os.listdir('.') if f.endswith('.txt') and os.path.` — worked (exit_code=0) [event:22]\n- `python3 -c \" import json with open('base.json') as f: base = json.load(f) with open('override.json') as f: override = json.` — worked (exit_code=0) [event:24]\n- `python3 acme_etl.py convert data.csv clean.json --in-delim ,` — worked (exit_code=0) [event:28]\n- `cat clean.json` — worked [event:29]\n- `python3 acme_etl.py aggregate readings.json stats.json && cat stats.json` — worked (exit_code=0) [event:30]\n- `cat corpus/doc_0.txt corpus/doc_1.txt corpus/doc_2.txt corpus/doc_3.txt` — worked [event:34]\n- `wc -w corpus/doc_0.txt corpus/doc_1.txt corpus/doc_2.txt corpus/doc_3.txt` — worked (exit_code=0) [event:35]\n- `python3 -c \" import json, glob from collections import Counter files = {} all_words = [] for path in sorted(glob.glob('corpus/doc_*.txt')): with open(path) as f: words = f.read().` — worked (exit_code=0) [event:36]\n\n## Gotchas\n- read_file path=app.log — failure [event:a5882c6f7e287196]\n- execute_code call — failure: BLOCKED: execute_code runs arbitrary local Python (including subprocess calls that bypass shell-string approval checks). Single-query mode (-q) runs without a user present to approve it. Use normal to [event:1]\n- read_file path=acme_etl.py — failure [event:27]\n\n## Reuse Next Time\nWhen a future task matches the mixed:3ab0ce4fbdb4 domain.\n\n## Evidence Event IDs\n- a5882c6f7e287196\n- 1\n- 2\n- 3\n- 5\n- 8\n- 9\n- 10\n- 11\n- 12\n- 13\n- 14\n- 15\n- 16\n- 17\n- 18\n- 21\n- 22\n- 24\n- 27\n- 28\n- 29\n- 30\n- 34\n- 35\n- 36",
+    "cookbook_preview": "# Tool Cookbook\n\n## Domain / Application\nmixed:3ab0ce4fbdb4: Distilled from 26 receipted tool-call event(s) on execute_code, patch, read_file, terminal, write_file: 23 worked, 3 failed or blocked.\n\n## Worked\n- `grep -c ' ERROR ' app.log && grep ' ERROR ' app.log | awk '{print $3}' | sort | uniq -c | awk '{print $2 \": \" $1}'` — worked (exit_code=0) [event:2]\n- write_file path=report.md — worked [event:3]\n- `python3 -c \" import csv from collections import defaultdict stats = defaultdict(lambda: {'count': 0, 'sum': 0.0, 'max': float('-inf')}) with open('readings.` — worked (exit_code=0) [event:5]\n- `python3 -c \" import json, re with open('legacy.ini') as f: content = f.read() result = {} current_section = None for line in content.splitlines(): line = line.` — worked (exit_code=0) [event:8]\n- `find . -type f | sort` — worked (exit_code=0) [event:9]\n- `grep -rn 'TODO' .` — worked (exit_code=0) [event:10]\n- `python3 -c \" import json from collections import OrderedDict # Read records, preserv"
+  },
+  "recipe_text": "# Tool Cookbook\n\n## Domain / Application\nmixed:3ab0ce4fbdb4: Distilled from 26 receipted tool-call event(s) on execute_code, patch, read_file, terminal, write_file: 23 worked, 3 failed or blocked.\n\n## Worked\n- `grep -c ' ERROR ' app.log && grep ' ERROR ' app.log | awk '{print $3}' | sort | uniq -c | awk '{print $2 \": \" $1}'` — worked (exit_code=0) [event:2]\n- write_file path=report.md — worked [event:3]\n- `python3 -c \" import csv from collections import defaultdict stats = defaultdict(lambda: {'count': 0, 'sum': 0.0, 'max': float('-inf')}) with open('readings.` — worked (exit_code=0) [event:5]\n- `python3 -c \" import json, re with open('legacy.ini') as f: content = f.read() result = {} current_section = None for line in content.splitlines(): line = line.` — worked (exit_code=0) [event:8]\n- `find . -type f | sort` — worked (exit_code=0) [event:9]\n- `grep -rn 'TODO' .` — worked (exit_code=0) [event:10]\n- `python3 -c \" import json from collections import OrderedDict # Read records, preserve order to keep last occurrence records = OrderedDict() with open('records.` — worked (exit_code=0) [event:11]\n- `ls -la photos/ && cat index.json` — worked [event:12]\n- write_file path=rename_photos.py — worked [event:13]\n- `python3 rename_photos.py` — worked [event:14]\n- `rm rename_photos.py` — worked (exit_code=0) [event:15]\n- patch path=calc.py — worked [events:16,17]\n- `python3 -m unittest test_calc.py` — worked (exit_code=0) [event:18]\n- `python3 -c \" from collections import Counter import glob counts = Counter() total = 0 for f in glob.glob('logs/shard_*.log'): with open(f) as fh: for line in fh: parts = line.` — worked (exit_code=0) [event:21]\n- `python3 -c \" import sys, os, json, glob # Count .txt files directly in current directory txt_files = [f for f in os.listdir('.') if f.endswith('.txt') and os.path.` — worked (exit_code=0) [event:22]\n- `python3 -c \" import json with open('base.json') as f: base = json.load(f) with open('override.json') as f: override = json.` — worked (exit_code=0) [event:24]\n- `python3 acme_etl.py convert data.csv clean.json --in-delim ,` — worked (exit_code=0) [event:28]\n- `cat clean.json` — worked [event:29]\n- `python3 acme_etl.py aggregate readings.json stats.json && cat stats.json` — worked (exit_code=0) [event:30]\n- `cat corpus/doc_0.txt corpus/doc_1.txt corpus/doc_2.txt corpus/doc_3.txt` — worked [event:34]\n- `wc -w corpus/doc_0.txt corpus/doc_1.txt corpus/doc_2.txt corpus/doc_3.txt` — worked (exit_code=0) [event:35]\n- `python3 -c \" import json, glob from collections import Counter files = {} all_words = [] for path in sorted(glob.glob('corpus/doc_*.txt')): with open(path) as f: words = f.read().` — worked (exit_code=0) [event:36]\n\n## Gotchas\n- read_file path=app.log — failure [event:a5882c6f7e287196]\n- execute_code call — failure: BLOCKED: execute_code runs arbitrary local Python (including subprocess calls that bypass shell-string approval checks). Single-query mode (-q) runs without a user present to approve it. Use normal to [event:1]\n- read_file path=acme_etl.py — failure [event:27]\n\n## Reuse Next Time\nWhen a future task matches the mixed:3ab0ce4fbdb4 domain.\n\n## Evidence Event IDs\n- a5882c6f7e287196\n- 1\n- 2\n- 3\n- 5\n- 8\n- 9\n- 10\n- 11\n- 12\n- 13\n- 14\n- 15\n- 16\n- 17\n- 18\n- 21\n- 22\n- 24\n- 27\n- 28\n- 29\n- 30\n- 34\n- 35\n- 36",
+  "recipe_meta": {
+    "_aged_at": 1797488192.587295,
+    "client_id": "hermes",
+    "confidence": 0.5,
+    "consolidation_count": 0,
+    "cookbook_backend": "openai",
+    "cookbook_model": "qwen3-4b",
+    "cookbook_prompt_template_sha256": "65c7dddb767e9e2c8831974c21490c9ce21799ccf2a76b02f5effbd9be6e16fe",
+    "created_at": 1797488180,
+    "distillation_mode": "fresh",
+    "domain": "mixed:3ab0ce4fbdb4",
+    "failed_reuse_count": 0,
+    "glue": {
+      "domain": "mixed:3ab0ce4fbdb4",
+      "glue_source": "fallback",
+      "purpose": "Distilled from 26 receipted tool-call event(s) on execute_code, patch, read_file, terminal, write_file: 23 worked, 3 failed or blocked.",
+      "reuse_guidance": [],
+      "when_to_use": "When a future task matches the mixed:3ab0ce4fbdb4 domain."
+    },
+    "gotchas": [
+      {
+        "action": "app.log",
+        "citable": false,
+        "detail": "",
+        "event_ids": [
+          "a5882c6f7e287196"
+        ],
+        "exit_code": null,
+        "kind": "path",
+        "outcome": "failure",
+        "tool": "read_file"
+      },
+      {
+        "action": "",
+        "citable": false,
+        "detail": "BLOCKED: execute_code runs arbitrary local Python (including subprocess calls that bypass shell-string approval checks). Single-query mode (-q) runs without a user present to approve it. Use normal to",
+        "event_ids": [
+          "1"
+        ],
+        "exit_code": null,
+        "kind": "none",
+        "outcome": "failure",
+        "tool": "execute_code"
+      },
+      {
+        "action": "acme_etl.py",
+        "citable": false,
+        "detail": "",
+        "event_ids": [
+          "27"
+        ],
+        "exit_code": null,
+        "kind": "path",
+        "outcome": "failure",
+        "tool": "read_file"
+      }
+    ],
+    "instance_id": null,
+    "kind": "action",
+    "lattice_col": 0,
+    "lattice_degree": 4,
+    "lattice_id": "default",
+    "lattice_index": 37,
+    "lattice_layer": 0,
+    "lattice_neighbors": [
+      5,
+      27,
+      0,
+      21
+    ],
+    "lattice_policy": "semantic-topic-time-v1",
+    "lattice_row": 1,
+    "lattice_size_hint": 6,
+    "memory_class": "tool_cookbook_recipe",
+    "phase": "cookbook-distillation",
+    "recipe_role": "advisory",
+    "recipe_schema": "dml.m16.tool-cookbook-recipe.v2",
+    "reuse_count": 0,
+    "session_id": "hermes-default",
+    "source": "hermes-tool-cookbook-worker",
+    "source_event_ids": [
+      "a5882c6f7e287196",
+      "1",
+      "2",
+      "3",
+      "5",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15",
+      "16",
+      "17",
+      "18",
+      "21",
+      "22",
+      "24",
+      "27",
+      "28",
+      "29",
+      "30",
+      "34",
+      "35",
+      "36"
+    ],
+    "step_provenance": [
+      {
+        "citable": true,
+        "event_ids": [
+          "2"
+        ],
+        "line": "`grep -c ' ERROR ' app.log && grep ' ERROR ' app.log | awk '{print $3}' | sort | uniq -c | awk '{print $2 \": \" $1}'` — worked (exit_code=0) [event:2]",
+        "section": "worked",
+        "verbatim_action": "grep -c ' ERROR ' app.log && grep ' ERROR ' app.log | awk '{print $3}' | sort | uniq -c | awk '{print $2 \": \" $1}'"
+      },
+      {
+        "citable": false,
+        "event_ids": [
+          "3"
+        ],
+        "line": "write_file path=report.md — worked [event:3]",
+        "section": "worked",
+        "verbatim_action": "report.md"
+      },
+      {
+        "citable": true,
+        "event_ids": [
+          "5"
+        ],
+        "line": "`python3 -c \" import csv from collections import defaultdict stats = defaultdict(lambda: {'count': 0, 'sum': 0.0, 'max': float('-inf')}) with open('readings.` — worked (exit_code=0) [event:5]",
+        "section": "worked",
+        "verbatim_action": "python3 -c \" import csv from collections import defaultdict stats = defaultdict(lambda: {'count': 0, 'sum': 0.0, 'max': float('-inf')}) with open('readings."
+      },
+      {
+        "citable": true,
+        "event_ids": [
+          "8"
+        ],
+        "line": "`python3 -c \" import json, re with open('legacy.ini') as f: content = f.read() result = {} current_section = None for line in content.splitlines(): line = line.` — worked (exit_code=0) [event:8]",
+        "section": "worked",
+        "verbatim_action": "python3 -c \" import json, re with open('legacy.ini') as f: content = f.read() result = {} current_section = None for line in content.splitlines(): line = line."
+      },
+      {
+        "citable": true,
+        "event_ids": [
+          "9"
+        ],
+        "line": "`find . -type f | sort` — worked (exit_code=0) [event:9]",
+        "section": "worked",
+        "verbatim_action": "find . -type f | sort"
+      },
+      {
+        "citable": true,
+        "event_ids": [
+          "10"
+        ],
+        "line": "`grep -rn 'TODO' .` — worked (exit_code=0) [event:10]",
+        "section": "worked",
+        "verbatim_action": "grep -rn 'TODO' ."
+      },
+      {
+        "citable": true,
+        "event_ids": [
+          "11"
+        ],
+        "line": "`python3 -c \" import json from collections import OrderedDict # Read records, preserve order to keep last occurrence records = OrderedDict() with open('records.` — worked (exit_code=0) [event:11]",
+        "section": "worked",
+        "verbatim_action": "python3 -c \" import json from collections import OrderedDict # Read records, preserve order to keep last occurrence records = OrderedDict() with open('records."
+      },
+      {
+        "citable": true,
+        "event_ids": [
+          "12"
+        ],
+        "line": "`ls -la photos/ && cat index.json` — worked [event:12]",
+        "section": "worked",
+        "verbatim_action": "ls -la photos/ && cat index.json"
+      },
+      {
+        "citable": false,
+        "event_ids": [
+          "13"
+        ],
+        "line": "write_file path=rename_photos.py — worked [event:13]",
+        "section": "worked",
+        "verbatim_action": "rename_photos.py"
+      },
+      {
+        "citable": true,
+        "event_ids": [
+          "14"
+        ],
+        "line": "`python3 rename_photos.py` — worked [event:14]",
+        "section": "worked",
+        "verbatim_action": "python3 rename_photos.py"
+      },
+      {
+        "citable": true,
+        "event_ids": [
+          "15"
+        ],
+        "line": "`rm rename_photos.py` — worked (exit_code=0) [event:15]",
+        "section": "worked",
+        "verbatim_action": "rm rename_photos.py"
+      },
+      {
+        "citable": false,
+        "event_ids": [
+          "16",
+          "17"
+        ],
+        "line": "patch path=calc.py — worked [events:16,17]",
+        "section": "worked",
+        "verbatim_action": "calc.py"
+      },
+      {
+        "citable": true,
+        "event_ids": [
+          "18"
+        ],
+        "line": "`python3 -m unittest test_calc.py` — worked (exit_code=0) [event:18]",
+        "section": "worked",
+        "verbatim_action": "python3 -m unittest test_calc.py"
+      },
+      {
+        "citable": true,
+        "event_ids": [
+          "21"
+        ],
+        "line": "`python3 -c \" from collections import Counter import glob counts = Counter() total = 0 for f in glob.glob('logs/shard_*.log'): with open(f) as fh: for line in fh: parts = line.` — worked (exit_code=0) [event:21]",
+        "section": "worked",
+        "verbatim_action": "python3 -c \" from collections import Counter import glob counts = Counter() total = 0 for f in glob.glob('logs/shard_*.log'): with open(f) as fh: for line in fh: parts = line."
+      },
+      {
+        "citable": true,
+        "event_ids": [
+          "22"
+        ],
+        "line": "`python3 -c \" import sys, os, json, glob # Count .txt files directly in current directory txt_files = [f for f in os.listdir('.') if f.endswith('.txt') and os.path.` — worked (exit_code=0) [event:22]",
+        "section": "worked",
+        "verbatim_action": "python3 -c \" import sys, os, json, glob # Count .txt files directly in current directory txt_files = [f for f in os.listdir('.') if f.endswith('.txt') and os.path."
+      },
+      {
+        "citable": true,
+        "event_ids": [
+          "24"
+        ],
+        "line": "`python3 -c \" import json with open('base.json') as f: base = json.load(f) with open('override.json') as f: override = json.` — worked (exit_code=0) [event:24]",
+        "section": "worked",
+        "verbatim_action": "python3 -c \" import json with open('base.json') as f: base = json.load(f) with open('override.json') as f: override = json."
+      },
+      {
+        "citable": true,
+        "event_ids": [
+          "28"
+        ],
+        "line": "`python3 acme_etl.py convert data.csv clean.json --in-delim ,` — worked (exit_code=0) [event:28]",
+        "section": "worked",
+        "verbatim_action": "python3 acme_etl.py convert data.csv clean.json --in-delim ,"
+      },
+      {
+        "citable": true,
+        "event_ids": [
+          "29"
+        ],
+        "line": "`cat clean.json` — worked [event:29]",
+        "section": "worked",
+        "verbatim_action": "cat clean.json"
+      },
+      {
+        "citable": true,
+        "event_ids": [
+          "30"
+        ],
+        "line": "`python3 acme_etl.py aggregate readings.json stats.json && cat stats.json` — worked (exit_code=0) [event:30]",
+        "section": "worked",
+        "verbatim_action": "python3 acme_etl.py aggregate readings.json stats.json && cat stats.json"
+      },
+      {
+        "citable": true,
+        "event_ids": [
+          "34"
+        ],
+        "line": "`cat corpus/doc_0.txt corpus/doc_1.txt corpus/doc_2.txt corpus/doc_3.txt` — worked [event:34]",
+        "section": "worked",
+        "verbatim_action": "cat corpus/doc_0.txt corpus/doc_1.txt corpus/doc_2.txt corpus/doc_3.txt"
+      },
+      {
+        "citable": true,
+        "event_ids": [
+          "35"
+        ],
+        "line": "`wc -w corpus/doc_0.txt corpus/doc_1.txt corpus/doc_2.txt corpus/doc_3.txt` — worked (exit_code=0) [event:35]",
+        "section": "worked",
+        "verbatim_action": "wc -w corpus/doc_0.txt corpus/doc_1.txt corpus/doc_2.txt corpus/doc_3.txt"
+      },
+      {
+        "citable": true,
+        "event_ids": [
+          "36"
+        ],
+        "line": "`python3 -c \" import json, glob from collections import Counter files = {} all_words = [] for path in sorted(glob.glob('corpus/doc_*.txt')): with open(path) as f: words = f.read().` — worked (exit_code=0) [event:36]",
+        "section": "worked",
+        "verbatim_action": "python3 -c \" import json, glob from collections import Counter files = {} all_words = [] for path in sorted(glob.glob('corpus/doc_*.txt')): with open(path) as f: words = f.read()."
+      },
+      {
+        "citable": false,
+        "event_ids": [
+          "a5882c6f7e287196"
+        ],
+        "line": "read_file path=app.log — failure [event:a5882c6f7e287196]",
+        "section": "gotchas",
+        "verbatim_action": "app.log"
+      },
+      {
+        "citable": false,
+        "event_ids": [
+          "1"
+        ],
+        "line": "execute_code call — failure: BLOCKED: execute_code runs arbitrary local Python (including subprocess calls that bypass shell-string approval checks). Single-query mode (-q) runs without a user present to approve it. Use normal to [event:1]",
+        "section": "gotchas",
+        "verbatim_action": ""
+      },
+      {
+        "citable": false,
+        "event_ids": [
+          "27"
+        ],
+        "line": "read_file path=acme_etl.py — failure [event:27]",
+        "section": "gotchas",
+        "verbatim_action": "acme_etl.py"
+      }
+    ],
+    "summary": "# Tool Cookbook ## Domain / Application mixed:3ab0ce4fbdb4: Distilled from 26 receipted tool-call event(s) on execute_code, patch, read_file, terminal, write_file: 23 worked, 3 failed or blocked. ## Worked - `grep...",
+    "summary_source": "hermes_daystrom_cookbook_worker_v2",
+    "supersedes_recipe_ids": [],
+    "task_family": "mixed:3ab0ce4fbdb4",
+    "tenant_id": "openclaw",
+    "worked_steps": [
+      {
+        "action": "grep -c ' ERROR ' app.log && grep ' ERROR ' app.log | awk '{print $3}' | sort | uniq -c | awk '{print $2 \": \" $1}'",
+        "citable": true,
+        "detail": "",
+        "event_ids": [
+          "2"
+        ],
+        "exit_code": 0,
+        "kind": "command",
+        "outcome": "success",
+        "tool": "terminal"
+      },
+      {
+        "action": "report.md",
+        "citable": false,
+        "detail": "",
+        "event_ids": [
+          "3"
+        ],
+        "exit_code": null,
+        "kind": "path",
+        "outcome": "success",
+        "tool": "write_file"
+      },
+      {
+        "action": "python3 -c \" import csv from collections import defaultdict stats = defaultdict(lambda: {'count': 0, 'sum': 0.0, 'max': float('-inf')}) with open('readings.",
+        "citable": true,
+        "detail": "",
+        "event_ids": [
+          "5"
+        ],
+        "exit_code": 0,
+        "kind": "command",
+        "outcome": "success",
+        "tool": "terminal"
+      },
+      {
+        "action": "python3 -c \" import json, re with open('legacy.ini') as f: content = f.read() result = {} current_section = None for line in content.splitlines(): line = line.",
+        "citable": true,
+        "detail": "",
+        "event_ids": [
+          "8"
+        ],
+        "exit_code": 0,
+        "kind": "command",
+        "outcome": "success",
+        "tool": "terminal"
+      },
+      {
+        "action": "find . -type f | sort",
+        "citable": true,
+        "detail": "",
+        "event_ids": [
+          "9"
+        ],
+        "exit_code": 0,
+        "kind": "command",
+        "outcome": "success",
+        "tool": "terminal"
+      },
+      {
+        "action": "grep -rn 'TODO' .",
+        "citable": true,
+        "detail": "",
+        "event_ids": [
+          "10"
+        ],
+        "exit_code": 0,
+        "kind": "command",
+        "outcome": "success",
+        "tool": "terminal"
+      },
+      {
+        "action": "python3 -c \" import json from collections import OrderedDict # Read records, preserve order to keep last occurrence records = OrderedDict() with open('records.",
+        "citable": true,
+        "detail": "",
+        "event_ids": [
+          "11"
+        ],
+        "exit_code": 0,
+        "kind": "command",
+        "outcome": "success",
+        "tool": "terminal"
+      },
+      {
+        "action": "ls -la photos/ && cat index.json",
+        "citable": true,
+        "detail": "",
+        "event_ids": [
+          "12"
+        ],
+        "exit_code": null,
+        "kind": "command",
+        "outcome": "success",
+        "tool": "terminal"
+      },
+      {
+        "action": "rename_photos.py",
+        "citable": false,
+        "detail": "",
+        "event_ids": [
+          "13"
+        ],
+        "exit_code": null,
+        "kind": "path",
+        "outcome": "success",
+        "tool": "write_file"
+      },
+      {
+        "action": "python3 rename_photos.py",
+        "citable": true,
+        "detail": "",
+        "event_ids": [
+          "14"
+        ],
+        "exit_code": null,
+        "kind": "command",
+        "outcome": "success",
+        "tool": "terminal"
+      },
+      {
+        "action": "rm rename_photos.py",
+        "citable": true,
+        "detail": "",
+        "event_ids": [
+          "15"
+        ],
+        "exit_code": 0,
+        "kind": "command",
+        "outcome": "success",
+        "tool": "terminal"
+      },
+      {
+        "action": "calc.py",
+        "citable": false,
+        "detail": "",
+        "event_ids": [
+          "16",
+          "17"
+        ],
+        "exit_code": null,
+        "kind": "path",
+        "outcome": "success",
+        "tool": "patch"
+      },
+      {
+        "action": "python3 -m unittest test_calc.py",
+        "citable": true,
+        "detail": "",
+        "event_ids": [
+          "18"
+        ],
+        "exit_code": 0,
+        "kind": "command",
+        "outcome": "success",
+        "tool": "terminal"
+      },
+      {
+        "action": "python3 -c \" from collections import Counter import glob counts = Counter() total = 0 for f in glob.glob('logs/shard_*.log'): with open(f) as fh: for line in fh: parts = line.",
+        "citable": true,
+        "detail": "",
+        "event_ids": [
+          "21"
+        ],
+        "exit_code": 0,
+        "kind": "command",
+        "outcome": "success",
+        "tool": "terminal"
+      },
+      {
+        "action": "python3 -c \" import sys, os, json, glob # Count .txt files directly in current directory txt_files = [f for f in os.listdir('.') if f.endswith('.txt') and os.path.",
+        "citable": true,
+        "detail": "",
+        "event_ids": [
+          "22"
+        ],
+        "exit_code": 0,
+        "kind": "command",
+        "outcome": "success",
+        "tool": "terminal"
+      },
+      {
+        "action": "python3 -c \" import json with open('base.json') as f: base = json.load(f) with open('override.json') as f: override = json.",
+        "citable": true,
+        "detail": "",
+        "event_ids": [
+          "24"
+        ],
+        "exit_code": 0,
+        "kind": "command",
+        "outcome": "success",
+        "tool": "terminal"
+      },
+      {
+        "action": "python3 acme_etl.py convert data.csv clean.json --in-delim ,",
+        "citable": true,
+        "detail": "",
+        "event_ids": [
+          "28"
+        ],
+        "exit_code": 0,
+        "kind": "command",
+        "outcome": "success",
+        "tool": "terminal"
+      },
+      {
+        "action": "cat clean.json",
+        "citable": true,
+        "detail": "",
+        "event_ids": [
+          "29"
+        ],
+        "exit_code": null,
+        "kind": "command",
+        "outcome": "success",
+        "tool": "terminal"
+      },
+      {
+        "action": "python3 acme_etl.py aggregate readings.json stats.json && cat stats.json",
+        "citable": true,
+        "detail": "",
+        "event_ids": [
+          "30"
+        ],
+        "exit_code": 0,
+        "kind": "command",
+        "outcome": "success",
+        "tool": "terminal"
+      },
+      {
+        "action": "cat corpus/doc_0.txt corpus/doc_1.txt corpus/doc_2.txt corpus/doc_3.txt",
+        "citable": true,
+        "detail": "",
+        "event_ids": [
+          "34"
+        ],
+        "exit_code": null,
+        "kind": "command",
+        "outcome": "success",
+        "tool": "terminal"
+      },
+      {
+        "action": "wc -w corpus/doc_0.txt corpus/doc_1.txt corpus/doc_2.txt corpus/doc_3.txt",
+        "citable": true,
+        "detail": "",
+        "event_ids": [
+          "35"
+        ],
+        "exit_code": 0,
+        "kind": "command",
+        "outcome": "success",
+        "tool": "terminal"
+      },
+      {
+        "action": "python3 -c \" import json, glob from collections import Counter files = {} all_words = [] for path in sorted(glob.glob('corpus/doc_*.txt')): with open(path) as f: words = f.read().",
+        "citable": true,
+        "detail": "",
+        "event_ids": [
+          "36"
+        ],
+        "exit_code": 0,
+        "kind": "command",
+        "outcome": "success",
+        "tool": "terminal"
+      }
+    ]
+  },
+  "verification": {
+    "cited_steps": [
+      "grep -c ' ERROR ' app.log && grep ' ERROR ' app.log | awk '{print $3}' | sort | uniq -c | awk '{print $2 \": \" $1}'",
+      "python3 -c \" import csv from collections import defaultdict stats = defaultdict(lambda: {'count': 0, 'sum': 0.0, 'max': float('-inf')}) with open('readings.",
+      "python3 -c \" import json, re with open('legacy.ini') as f: content = f.read() result = {} current_section = None for line in content.splitlines(): line = line.",
+      "find . -type f | sort",
+      "grep -rn 'TODO' .",
+      "python3 -c \" import json from collections import OrderedDict # Read records, preserve order to keep last occurrence records = OrderedDict() with open('records.",
+      "ls -la photos/ && cat index.json",
+      "python3 rename_photos.py",
+      "rm rename_photos.py",
+      "python3 -m unittest test_calc.py",
+      "python3 -c \" from collections import Counter import glob counts = Counter() total = 0 for f in glob.glob('logs/shard_*.log'): with open(f) as fh: for line in fh: parts = line.",
+      "python3 -c \" import sys, os, json, glob # Count .txt files directly in current directory txt_files = [f for f in os.listdir('.') if f.endswith('.txt') and os.path.",
+      "python3 -c \" import json with open('base.json') as f: base = json.load(f) with open('override.json') as f: override = json.",
+      "python3 acme_etl.py convert data.csv clean.json --in-delim ,",
+      "cat clean.json",
+      "python3 acme_etl.py aggregate readings.json stats.json && cat stats.json",
+      "cat corpus/doc_0.txt corpus/doc_1.txt corpus/doc_2.txt corpus/doc_3.txt",
+      "wc -w corpus/doc_0.txt corpus/doc_1.txt corpus/doc_2.txt corpus/doc_3.txt",
+      "python3 -c \" import json, glob from collections import Counter files = {} all_words = [] for path in sorted(glob.glob('corpus/doc_*.txt')): with open(path) as f: words = f.read()."
+    ],
+    "cited_steps_count": 19,
+    "cited_not_verbatim_traceable": [],
+    "provenance_lines": 25,
+    "provenance_all_present_and_traced": true,
+    "unresolvable_cited_commands": []
+  },
+  "live_model_glue": {
+    "raw_output": "{\"domain\": \"DML\", \"purpose\": \"Guide for troubleshooting and analyzing system logs, configuration files, and data processing workflows in a local development environment.\", \"when_to_use\": \"When investigating error patterns in logs, validating configuration files, or performing batch data transformations and file renames.\", \"reuse_guidance\": [\"Use log analysis commands to identify error types and frequencies before retrying operations.\", \"Avoid execute_code when running unapproved Python scripts; use terminal with explicit commands instead.\", \"When processing configuration files, parse them with Python scripts to extract structured data.\", \"Check for TODO items in source code to identify pending development tasks.\", \"When renaming files, create a dedicated script and remove it after use to maintain clean working directories.\", \"Apply patches to fix critical logic errors such as division by zero or invalid input handling.\", \"Verify changes with unit tests after code modifications.\", \"Use glob and file system commands to discover and analyze data files in a directory structure.\", \"Combine multiple file operations in a single workflow when analyzing related data sets.\"}",
+    "note": "qwen3-4b emitted near-miss JSON (unclosed reuse_guidance array, trailing quote); parse_glue_output failed closed to the deterministic fallback (glue_source=fallback). The recipe was still emitted, fully verbatim."
+  },
+  "metering_rows": [
+    {
+      "backend": "openai",
+      "bucket": "maintenance",
+      "distillation_mode": "fresh",
+      "dry_run": false,
+      "error": "ingest: [transformers] `torch_dtype` is deprecated! Use `dtype` instead! Fetching 3 files: 0%| | 0/3 [00:00<?, ?it/s] Fetching 3 files: 33%|███▎ | 1/3 [05:39<11:19, 339.89s/it] Fetching 3 files: 67%|██████▋ | 2/3 [06:41<02:56, 176.32s/it] Fetching 3 files: 100%|██████████| 3/3 [07:45<00:00, 124.91s/",
+      "event_count": 26,
+      "input_tokens": 5027,
+      "model_id": "qwen3-4b",
+      "ok": false,
+      "output_tokens": 211,
+      "phase": "cookbook-distillation",
+      "prompt_template_sha256": "65c7dddb767e9e2c8831974c21490c9ce21799ccf2a76b02f5effbd9be6e16fe",
+      "recorded_at": 1797488139,
+      "schema_version": "dml.m16.cookbook-distillation-usage.v1",
+      "source_event_ids": [
+        "a5882c6f7e287196",
+        "1",
+        "2",
+        "3",
+        "5",
+        "8",
+        "9",
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18",
+        "21",
+        "22",
+        "24",
+        "27",
+        "28",
+        "29",
+        "30",
+        "34",
+        "35",
+        "36"
+      ],
+      "task_family": "mixed:3ab0ce4fbdb4",
+      "usage_source": "consumer"
+    },
+    {
+      "backend": "openai",
+      "bucket": "maintenance",
+      "distillation_mode": "fresh",
+      "dry_run": false,
+      "event_count": 26,
+      "input_tokens": 5027,
+      "model_id": "qwen3-4b",
+      "ok": true,
+      "output_tokens": 211,
+      "phase": "cookbook-distillation",
+      "prompt_template_sha256": "65c7dddb767e9e2c8831974c21490c9ce21799ccf2a76b02f5effbd9be6e16fe",
+      "recorded_at": 1797488193,
+      "schema_version": "dml.m16.cookbook-distillation-usage.v1",
+      "source_event_ids": [
+        "a5882c6f7e287196",
+        "1",
+        "2",
+        "3",
+        "5",
+        "8",
+        "9",
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18",
+        "21",
+        "22",
+        "24",
+        "27",
+        "28",
+        "29",
+        "30",
+        "34",
+        "35",
+        "36"
+      ],
+      "task_family": "mixed:3ab0ce4fbdb4",
+      "usage_source": "consumer"
+    }
+  ],
+  "lifecycle_ledger": {
+    "maintenance": {
+      "failed_calls": 1,
+      "input_tokens": 10054,
+      "known_input_tokens": 10054,
+      "known_output_tokens": 422,
+      "output_tokens": 422,
+      "summarizer_calls": 2,
+      "unknown_usage_calls": 0
+    },
+    "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+    "write": {
+      "failed_calls": 0,
+      "input_tokens": 0,
+      "known_input_tokens": 0,
+      "known_output_tokens": 0,
+      "output_tokens": 0,
+      "summarizer_calls": 0,
+      "unknown_usage_calls": 0
+    }
+  }
+}
