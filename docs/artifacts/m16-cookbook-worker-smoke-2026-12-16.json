@@ -1,0 +1,163 @@
+{
+  "probe": "m16-track-b-cookbook-worker-smoke",
+  "probed_at": "2026-12-16T19:52:44-0700",
+  "endpoint": "http://192.168.50.133:8000/v1",
+  "model": "qwen3-4b",
+  "temperature": 0.0,
+  "wall_seconds": 2.612,
+  "events": [
+    {
+      "text": "Tool cookbook event: terminal outcome=success. Action: command=ruff check dml_core/daystrom_dml/services/m12_metering.py. Result: All checks passed! (exit 0, 1.4s). Reuse when a future related task needs the same tool/action pattern.",
+      "timestamp": "2026-12-16T10:00:01-07:00",
+      "meta": {
+        "source": "hermes-tool-result-hook",
+        "phase": "tool-result",
+        "provider": "daystrom_dml",
+        "memory_class": "tool_cookbook_event",
+        "tool_name": "terminal",
+        "tool_outcome": "success",
+        "tool_success": true,
+        "tool_blocked": false,
+        "tool_duration_seconds": 1.42,
+        "summary_source": "hermes_daystrom_tool_cookbook_v1"
+      }
+    },
+    {
+      "text": "Tool cookbook event: terminal outcome=failure. Action: command=pytest dml_core/tests/test_m12_metering.py -q. Result: FAILED test_ledger_unknown_usage - assert ledger['maintenance']['input_tokens'] is None (ran from wrong cwd; dml_core/tests is not importable from repo root without the package on sys.path). Remember this failure mode before retrying related tool use.",
+      "timestamp": "2026-12-16T10:00:07-07:00",
+      "meta": {
+        "source": "hermes-tool-result-hook",
+        "phase": "tool-result",
+        "provider": "daystrom_dml",
+        "memory_class": "tool_cookbook_event",
+        "tool_name": "terminal",
+        "tool_outcome": "failure",
+        "tool_success": false,
+        "tool_blocked": false,
+        "tool_duration_seconds": 6.31,
+        "summary_source": "hermes_daystrom_tool_cookbook_v1"
+      }
+    },
+    {
+      "text": "Tool cookbook event: terminal outcome=blocked. Action: command=rm -rf /Users/markmckeen/dev/DML-test-run/DML/docs/artifacts. Result: blocked by policy: destructive recursive delete under a tracked docs/artifacts path requires explicit approval; the call was never executed. Remember this blocked path before retrying related tool use.",
+      "timestamp": "2026-12-16T10:00:12-07:00",
+      "meta": {
+        "source": "hermes-tool-result-hook",
+        "phase": "tool-result",
+        "provider": "daystrom_dml",
+        "memory_class": "tool_cookbook_event",
+        "tool_name": "terminal",
+        "tool_outcome": "blocked",
+        "tool_success": false,
+        "tool_blocked": true,
+        "tool_duration_seconds": 0.02,
+        "summary_source": "hermes_daystrom_tool_cookbook_v1"
+      }
+    }
+  ],
+  "canonical_strings": {
+    "command": "ruff check dml_core/daystrom_dml/services/m12_metering.py",
+    "path": "/Users/markmckeen/dev/DML-test-run/DML/docs/artifacts",
+    "pytest_command": "pytest dml_core/tests/test_m12_metering.py -q"
+  },
+  "worker_result": {
+    "ok": true,
+    "distilled": true,
+    "dry_run": true,
+    "backend": "openai",
+    "model": "qwen3-4b",
+    "prompt_template_sha256": "98b92f5b2ec4c7c9f0e86a6d0836d28c91b4653dcce5242c04edcf97642fa81a",
+    "usage": {
+      "input_tokens": 577,
+      "output_tokens": 385,
+      "usage_source": "consumer"
+    },
+    "metering": {
+      "schema_version": "dml.m16.cookbook-distillation-usage.v1",
+      "recorded_at": 1797475964,
+      "bucket": "maintenance",
+      "phase": "cookbook-distillation",
+      "ok": true,
+      "dry_run": true,
+      "backend": "openai",
+      "model_id": "qwen3-4b",
+      "prompt_template_sha256": "98b92f5b2ec4c7c9f0e86a6d0836d28c91b4653dcce5242c04edcf97642fa81a",
+      "input_tokens": 577,
+      "output_tokens": 385,
+      "usage_source": "consumer",
+      "event_count": 3,
+      "source_event_ids": [
+        "05c7a663408edcb4",
+        "ce3537d23acffff0",
+        "a12fea18ed930c9d"
+      ]
+    },
+    "event_count": 3,
+    "source_event_ids": [
+      "05c7a663408edcb4",
+      "ce3537d23acffff0",
+      "a12fea18ed930c9d"
+    ],
+    "cookbook": "# Tool Cookbook\n\n## Situation\n- Run static code analysis on `m12_metering.py` using `ruff check`.\n- Execute unit tests for `test_m12_metering.py` with `pytest`.\n- Attempt to delete a recursive directory under a tracked path.\n\n## Worked\n- `ruff check dml_core/daystrom_dml/services/m12_metering.py`  \n  All checks passed! (exit 0, 1.4s)  \n  Reuse when a future related task needs the same tool/action pattern.\n\n## Failed / Blocked\n- `pytest dml_core/tests/test_m12_metering.py -q`  \n  FAILED test_ledger_unknown_usage - assert ledger['maintenance']['input_tokens'] is None  \n  Reason: ran from wrong cwd; `dml_core/tests` is not importable from repo root without the package on sys.path.  \n  Try next: ensure the command is run from the repo root and the package is installed or added to `sys.path`.\n\n- `rm -rf /Users/markmckeen/dev/DML-test-run/DML/docs/artifacts`  \n  Blocked by policy: destructive recursive delete under a tracked docs/artifacts path requires explicit approval.  \n  The call was never executed.  \n  Try next: do not perform destructive deletes on tracked paths without explicit approval.\n\n## Reuse Next Time\n- Use `ruff check <path>` to validate code quality in a service module.  \n- When running `pytest`, ensure the working directory is the repo root and the package is available in `sys.path`.  \n- Never perform recursive deletes on tracked paths without explicit approval.\n\n## Evidence Event IDs\n05c7a663408edcb4, ce3537d23acffff0, a12fea18ed930c9d",
+    "cookbook_preview": "# Tool Cookbook\n\n## Situation\n- Run static code analysis on `m12_metering.py` using `ruff check`.\n- Execute unit tests for `test_m12_metering.py` with `pytest`.\n- Attempt to delete a recursive directory under a tracked path.\n\n## Worked\n- `ruff check dml_core/daystrom_dml/services/m12_metering.py`  \n  All checks passed! (exit 0, 1.4s)  \n  Reuse when a future related task needs the same tool/action pattern.\n\n## Failed / Blocked\n- `pytest dml_core/tests/test_m12_metering.py -q`  \n  FAILED test_ledger_unknown_usage - assert ledger['maintenance']['input_tokens'] is None  \n  Reason: ran from wrong cwd; `dml_core/tests` is not importable from repo root without the package on sys.path.  \n  Try next: ensure the command is run from the repo root and the package is installed or added to `sys.path`.\n\n- `rm -rf /Users/markmckeen/dev/DML-test-run/DML/docs/artifacts`  \n  Blocked by policy: destructive recursive delete under a tracked docs/artifacts path requires explicit approval.  \n  The call was ne"
+  },
+  "recipe_verbatim": "# Tool Cookbook\n\n## Situation\n- Run static code analysis on `m12_metering.py` using `ruff check`.\n- Execute unit tests for `test_m12_metering.py` with `pytest`.\n- Attempt to delete a recursive directory under a tracked path.\n\n## Worked\n- `ruff check dml_core/daystrom_dml/services/m12_metering.py`  \n  All checks passed! (exit 0, 1.4s)  \n  Reuse when a future related task needs the same tool/action pattern.\n\n## Failed / Blocked\n- `pytest dml_core/tests/test_m12_metering.py -q`  \n  FAILED test_ledger_unknown_usage - assert ledger['maintenance']['input_tokens'] is None  \n  Reason: ran from wrong cwd; `dml_core/tests` is not importable from repo root without the package on sys.path.  \n  Try next: ensure the command is run from the repo root and the package is installed or added to `sys.path`.\n\n- `rm -rf /Users/markmckeen/dev/DML-test-run/DML/docs/artifacts`  \n  Blocked by policy: destructive recursive delete under a tracked docs/artifacts path requires explicit approval.  \n  The call was never executed.  \n  Try next: do not perform destructive deletes on tracked paths without explicit approval.\n\n## Reuse Next Time\n- Use `ruff check <path>` to validate code quality in a service module.  \n- When running `pytest`, ensure the working directory is the repo root and the package is available in `sys.path`.  \n- Never perform recursive deletes on tracked paths without explicit approval.\n\n## Evidence Event IDs\n05c7a663408edcb4, ce3537d23acffff0, a12fea18ed930c9d",
+  "checks": {
+    "command_verbatim": true,
+    "path_verbatim": true,
+    "pytest_command_verbatim": true,
+    "has_recipe_sections": true,
+    "redistillation_is_noop": true,
+    "single_recipe_record": true
+  },
+  "all_checks_passed": true,
+  "redistillation_result": {
+    "ok": true,
+    "distilled": false,
+    "reason": "not_enough_events",
+    "pending_events": 0
+  },
+  "metering_rows": [
+    {
+      "backend": "openai",
+      "bucket": "maintenance",
+      "dry_run": true,
+      "event_count": 3,
+      "input_tokens": 577,
+      "model_id": "qwen3-4b",
+      "ok": true,
+      "output_tokens": 385,
+      "phase": "cookbook-distillation",
+      "prompt_template_sha256": "98b92f5b2ec4c7c9f0e86a6d0836d28c91b4653dcce5242c04edcf97642fa81a",
+      "recorded_at": 1797475964,
+      "schema_version": "dml.m16.cookbook-distillation-usage.v1",
+      "source_event_ids": [
+        "05c7a663408edcb4",
+        "ce3537d23acffff0",
+        "a12fea18ed930c9d"
+      ],
+      "usage_source": "consumer"
+    }
+  ],
+  "lifecycle_ledger": {
+    "maintenance": {
+      "failed_calls": 0,
+      "input_tokens": 577,
+      "known_input_tokens": 577,
+      "known_output_tokens": 385,
+      "output_tokens": 385,
+      "summarizer_calls": 1,
+      "unknown_usage_calls": 0
+    },
+    "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+    "write": {
+      "failed_calls": 0,
+      "input_tokens": 0,
+      "known_input_tokens": 0,
+      "known_output_tokens": 0,
+      "output_tokens": 0,
+      "summarizer_calls": 0,
+      "unknown_usage_calls": 0
+    }
+  }
+}

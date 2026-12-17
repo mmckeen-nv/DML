@@ -1,9 +1,37 @@
 """Daystrom DML cookbook distillation worker.
 
 Consumes compact ``memory_class=tool_cookbook_event`` records from a DML
-``dml_state.jsonl`` store, asks a local Ollama llama model to distill them into
-a reusable operational cookbook, then ingests that recipe back into DML as
+``dml_state.jsonl`` store, asks a local model to distill them into a reusable
+operational cookbook, then ingests that recipe back into DML as
 ``memory_class=tool_cookbook_recipe``.
+
+Backends (``--backend``):
+
+- ``ollama`` (default, unchanged): the local Ollama ``/api/generate`` path with
+  the llama3:8b default model. Byte-compatible with the pre-M16 worker.
+- ``openai``: any OpenAI-compatible chat-completions endpoint — the measured
+  M16 stack is vllm-small (qwen3-4b, temperature 0) on 192.168.50.133:8000.
+  On HTTP 429 the worker backs off 90-150s before retrying.
+
+METERING (M16 Track B): distillation is write-side maintenance. Every model
+call — success or failure, dry-run included — is recorded consumer-reported
+into two artifacts inside the DML storage dir:
+
+- ``cookbook_metering.jsonl``: one attribution row per call (backend, model
+  id, prompt template sha256, in/out tokens, usage source, source event ids).
+- ``cookbook_lifecycle_ledger.json``: an aggregate ledger in the exact
+  ``dml.m12.lifecycle-cost-ledger.v1`` shape (``write``/``maintenance``
+  buckets, m12 counter names) so the frozen M12 ledger tooling can consume
+  it. Distillation calls land in the ``maintenance`` bucket. Token totals
+  accumulate ONLY from consumer-reported usage; calls without reported usage
+  increment ``unknown_usage_calls`` and the bucket's token totals go ``None``
+  rather than being fabricated. This module deliberately does NOT import the
+  frozen lifecycle ledger — the shape is mirrored, per the M16 charter.
+
+Token counts are CONSUMER-REPORTED: they come only from the upstream
+response's own usage fields (OpenAI ``usage.prompt_tokens`` /
+``usage.completion_tokens``; Ollama ``prompt_eval_count`` / ``eval_count``).
+Missing or malformed usage is recorded as unknown — never estimated.
 
 This module is deliberately secret-safe and dependency-light: it uses only the
 standard library plus the existing DML launcher for persistence.
@@ -12,18 +40,19 @@ standard library plus the existing DML launcher for persistence.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import os
+import random
 import re
 import subprocess
-import sys
 import textwrap
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 _SENSITIVE_RE = re.compile(
     r"(?i)\b(api[_-]?key|token|secret|password|authorization|bearer)\b\s*[:=]\s*\S+"
@@ -33,11 +62,206 @@ _TOOL_LOG_NOISE_RE = re.compile(
 )
 _DEFAULT_MODEL = "llama3:8b"
 _DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
+_DEFAULT_OPENAI_URL = "http://127.0.0.1:8000/v1"
+_DEFAULT_BACKEND = "ollama"
+#: On HTTP 429 from the measured vllm-small stack, back off 90-150s (charter).
+_DEFAULT_BACKOFF_RANGE = (90.0, 150.0)
+_OPENAI_MAX_OUTPUT_TOKENS = 2048
 
+#: v2 of the cookbook distillation prompt — the M13/v3 canonical-preservation
+#: lesson applied to recipe distillation: exact commands, paths, identifiers
+#: and values from the source events are canonical and must be copied
+#: character for character (verbatim and terminal), never paraphrased.
+#: Everything up to the ``Events:`` marker is the pinned template; the event
+#: lines are appended verbatim by ``build_cookbook_prompt``.
+COOKBOOK_PROMPT_TEMPLATE_V2 = textwrap.dedent("""\
+    You are the local Daystrom DML cookbook worker. Distill these agent tool-call
+    outcome events into a reusable cookbook for future related runs.
+
+    Rules:
+    - Do not include secrets, tokens, API keys, raw logs, embeddings, or transcript wrappers.
+    - Canonical preservation (non-negotiable): every command, file path, identifier,
+      URL, flag, and value that appears in a source event is canonical. Copy each one
+      character for character, exactly as the source event wrote it — never rephrase,
+      normalize, recapitalize, reorder, abbreviate, or drop it. A recipe that
+      paraphrases a command or path is a failure, not a summary.
+    - Keep a canonical statement terminal: after copying an exact command, path, or
+      value, do not append extra words to that line; commentary goes on its own line.
+    - Prefer concise operational guidance over narrative.
+    - If a command worked, say what worked and when to reuse it.
+    - If a command/tool failed or was blocked, say why and what to try next.
+    - Output Markdown only with these sections:
+      # Tool Cookbook
+      ## Situation
+      ## Worked
+      ## Failed / Blocked
+      ## Reuse Next Time
+      ## Evidence Event IDs
+
+    Events:""")
+COOKBOOK_PROMPT_TEMPLATE_SHA256 = hashlib.sha256(
+    COOKBOOK_PROMPT_TEMPLATE_V2.encode("utf-8")
+).hexdigest()
+
+# ---------------------------------------------------------------------------
+# Metering — m12_metering attribution shape, mirrored (never imported).
+# ---------------------------------------------------------------------------
+#: Per-call attribution rows in ``cookbook_metering.jsonl``.
+USAGE_RECORD_SCHEMA = "dml.m16.cookbook-distillation-usage.v1"
+#: The aggregate ledger keeps the frozen M12 lifecycle ledger's exact shape so
+#: ``m12_metering`` validators/delta tooling can consume it. This is the
+#: integration side: the shape is mirrored, the frozen module is not imported.
+LEDGER_SCHEMA = "dml.m12.lifecycle-cost-ledger.v1"
+LEDGER_FILENAME = "cookbook_lifecycle_ledger.json"
+METERING_LOG_FILENAME = "cookbook_metering.jsonl"
+USAGE_SOURCE_CONSUMER = "consumer"
+USAGE_SOURCE_UNKNOWN = "unknown"
+_LEDGER_BUCKETS = ("write", "maintenance")
+#: Counter names deliberately identical to m12_metering's closed bucket shape.
+_LEDGER_COUNTERS = (
+    "summarizer_calls",
+    "failed_calls",
+    "known_input_tokens",
+    "known_output_tokens",
+    "unknown_usage_calls",
+)
+
+#: Consumer-reported usage of the most recent backend dispatch. Reset at the
+#: start of every call; ``None`` after monkeypatched/failed/unknown-usage
+#: calls so a stale value can never leak into a later call's attribution.
+_LAST_USAGE: Optional[Dict[str, Any]] = None
+
+
+def last_usage() -> Optional[Dict[str, Any]]:
+    """Consumer-reported usage of the latest backend call, or None."""
+    return copy.deepcopy(_LAST_USAGE)
+
+
+def _set_last_usage(usage: Optional[Dict[str, Any]]) -> None:
+    global _LAST_USAGE
+    _LAST_USAGE = copy.deepcopy(usage) if usage else None
+
+
+def _usage_from_counts(input_tokens: Any, output_tokens: Any) -> Optional[Dict[str, Any]]:
+    """Admit usage only from a consumer's own report; otherwise unknown."""
+    if type(input_tokens) is int and type(output_tokens) is int and input_tokens >= 0 and output_tokens >= 0:
+        return {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "usage_source": USAGE_SOURCE_CONSUMER,
+        }
+    return None
+
+
+def zero_lifecycle_cost_ledger() -> Dict[str, Any]:
+    """A new exact architectural-zero ledger in the m12 shape."""
+    bucket = {name: 0 for name in _LEDGER_COUNTERS}
+    bucket["input_tokens"] = 0
+    bucket["output_tokens"] = 0
+    return {
+        "schema_version": LEDGER_SCHEMA,
+        "write": dict(bucket),
+        "maintenance": dict(bucket),
+    }
+
+
+def _finalize_bucket(bucket: Dict[str, Any]) -> None:
+    if bucket["unknown_usage_calls"]:
+        bucket["input_tokens"] = None
+        bucket["output_tokens"] = None
+    else:
+        bucket["input_tokens"] = bucket["known_input_tokens"]
+        bucket["output_tokens"] = bucket["known_output_tokens"]
+
+
+def load_lifecycle_ledger(storage_dir: Path) -> Dict[str, Any]:
+    path = storage_dir / LEDGER_FILENAME
+    if not path.exists():
+        return zero_lifecycle_cost_ledger()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return zero_lifecycle_cost_ledger()
+    if not isinstance(data, dict) or data.get("schema_version") != LEDGER_SCHEMA:
+        return zero_lifecycle_cost_ledger()
+    ledger = zero_lifecycle_cost_ledger()
+    for bucket_name in _LEDGER_BUCKETS:
+        source = data.get(bucket_name)
+        if not isinstance(source, dict):
+            continue
+        target = ledger[bucket_name]
+        for name in _LEDGER_COUNTERS:
+            if type(source.get(name)) is int and source[name] >= 0:
+                target[name] = source[name]
+        _finalize_bucket(target)
+    return ledger
+
+
+def record_distillation_call(
+    storage_dir: Path,
+    *,
+    ok: bool,
+    backend: str,
+    model: str,
+    usage: Optional[Dict[str, Any]],
+    source_event_ids: Iterable[str],
+    event_count: int,
+    dry_run: bool,
+    error: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Record one distillation call as write-side maintenance.
+
+    Appends the attribution row to ``cookbook_metering.jsonl`` and folds the
+    call into the ``maintenance`` bucket of ``cookbook_lifecycle_ledger.json``
+    (m12 shape). Returns the recorded row.
+    """
+    storage_dir.mkdir(parents=True, exist_ok=True)
+    row = {
+        "schema_version": USAGE_RECORD_SCHEMA,
+        "recorded_at": int(time.time()),
+        "bucket": "maintenance",
+        "phase": "cookbook-distillation",
+        "ok": bool(ok),
+        "dry_run": bool(dry_run),
+        "backend": backend,
+        "model_id": model,
+        "prompt_template_sha256": COOKBOOK_PROMPT_TEMPLATE_SHA256,
+        "input_tokens": usage.get("input_tokens") if usage else None,
+        "output_tokens": usage.get("output_tokens") if usage else None,
+        "usage_source": usage.get("usage_source") if usage else USAGE_SOURCE_UNKNOWN,
+        "event_count": event_count,
+        "source_event_ids": [str(eid) for eid in source_event_ids],
+    }
+    if error:
+        row["error"] = clean_text(error, 300)
+    log_path = storage_dir / METERING_LOG_FILENAME
+    with log_path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+
+    ledger = load_lifecycle_ledger(storage_dir)
+    bucket = ledger["maintenance"]
+    bucket["summarizer_calls"] += 1
+    if not ok:
+        bucket["failed_calls"] += 1
+    if usage is None:
+        bucket["unknown_usage_calls"] += 1
+    else:
+        bucket["known_input_tokens"] += usage["input_tokens"]
+        bucket["known_output_tokens"] += usage["output_tokens"]
+    _finalize_bucket(bucket)
+    ledger_path = storage_dir / LEDGER_FILENAME
+    ledger_path.write_text(
+        json.dumps(ledger, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return row
+
+# ---------------------------------------------------------------------------
+# Event loading / selection (unchanged semantics).
+# ---------------------------------------------------------------------------
 
 def redact_sensitive(text: str) -> str:
     return _SENSITIVE_RE.sub(lambda m: f"{m.group(1)}=[REDACTED]", text or "")
-
 
 def clean_text(value: Any, limit: int = 1200) -> str:
     if isinstance(value, (dict, list)):
@@ -51,6 +275,16 @@ def clean_text(value: Any, limit: int = 1200) -> str:
     text = redact_sensitive(text)
     return text[:limit].rstrip()
 
+def clean_recipe_text(value: Any, limit: int = 6000) -> str:
+    """Model-output cleaning for recipes: redact and truncate, keep newlines.
+
+    The OpenAI-compatible backend returns Markdown; collapsing whitespace (as
+    ``clean_text`` does for the legacy Ollama path) would destroy the recipe's
+    section structure, so this path preserves line breaks.
+    """
+    text = str(value or "").strip()
+    text = redact_sensitive(text)
+    return text[:limit].rstrip()
 
 def load_state_items(storage_dir: Path) -> List[Dict[str, Any]]:
     state = storage_dir / "dml_state.jsonl"
@@ -73,11 +307,9 @@ def load_state_items(storage_dir: Path) -> List[Dict[str, Any]]:
                 items.append(obj)
     return items
 
-
 def item_meta(item: Dict[str, Any]) -> Dict[str, Any]:
     meta = item.get("meta")
     return meta if isinstance(meta, dict) else {}
-
 
 def event_id(item: Dict[str, Any]) -> str:
     raw = str(item.get("id") or "")
@@ -92,9 +324,8 @@ def event_id(item: Dict[str, Any]) -> str:
     ])
     return hashlib.sha256(seed.encode("utf-8", errors="ignore")).hexdigest()[:16]
 
-
-def covered_event_ids(items: Iterable[Dict[str, Any]]) -> set[str]:
-    covered: set[str] = set()
+def covered_event_ids(items: Iterable[Dict[str, Any]]) -> set:
+    covered = set()
     for item in items:
         meta = item_meta(item)
         if meta.get("memory_class") != "tool_cookbook_recipe":
@@ -103,7 +334,6 @@ def covered_event_ids(items: Iterable[Dict[str, Any]]) -> set[str]:
         if isinstance(ids, list):
             covered.update(str(x) for x in ids if x)
     return covered
-
 
 def pending_tool_events(items: Iterable[Dict[str, Any]], *, limit: int = 12) -> List[Dict[str, Any]]:
     all_items = list(items)
@@ -131,7 +361,6 @@ def pending_tool_events(items: Iterable[Dict[str, Any]], *, limit: int = 12) -> 
         })
     return events[-limit:]
 
-
 def build_cookbook_prompt(events: List[Dict[str, Any]]) -> str:
     event_lines = []
     for idx, event in enumerate(events, 1):
@@ -141,30 +370,14 @@ def build_cookbook_prompt(events: List[Dict[str, Any]]) -> str:
             f"{idx}. id={event['event_id']} tool={event.get('tool_name') or 'unknown'} "
             f"outcome={event.get('outcome') or 'unknown'}{dur}\n   {event['text']}"
         )
-    return textwrap.dedent(f"""
-    You are the local Daystrom DML cookbook worker. Distill these agent tool-call
-    outcome events into a reusable cookbook for future related runs.
+    return f"{COOKBOOK_PROMPT_TEMPLATE_V2}\n{chr(10).join(event_lines)}"
 
-    Rules:
-    - Do not include secrets, tokens, API keys, raw logs, embeddings, or transcript wrappers.
-    - Preserve exact useful commands, file paths, tool names, outcomes, and failure causes.
-    - Prefer concise operational guidance over narrative.
-    - If a command worked, say what worked and when to reuse it.
-    - If a command/tool failed or was blocked, say why and what to try next.
-    - Output Markdown only with these sections:
-      # Tool Cookbook
-      ## Situation
-      ## Worked
-      ## Failed / Blocked
-      ## Reuse Next Time
-      ## Evidence Event IDs
-
-    Events:
-    {chr(10).join(event_lines)}
-    """).strip()
-
+# ---------------------------------------------------------------------------
+# Backends.
+# ---------------------------------------------------------------------------
 
 def call_ollama(prompt: str, *, model: str = _DEFAULT_MODEL, base_url: str = _DEFAULT_OLLAMA_URL, timeout: float = 120.0) -> str:
+    _set_last_usage(None)
     url = base_url.rstrip("/") + "/api/generate"
     payload = json.dumps({
         "model": model,
@@ -178,11 +391,70 @@ def call_ollama(prompt: str, *, model: str = _DEFAULT_MODEL, base_url: str = _DE
             data = json.loads(response.read().decode("utf-8"))
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Ollama cookbook model call failed: {exc}") from exc
+    _set_last_usage(_usage_from_counts(data.get("prompt_eval_count"), data.get("eval_count")))
     text = clean_text(data.get("response") or "", 6000)
     if not text:
         raise RuntimeError("Ollama cookbook model returned an empty response")
     return text
 
+def call_openai(
+    prompt: str,
+    *,
+    model: str,
+    base_url: str = _DEFAULT_OPENAI_URL,
+    timeout: float = 120.0,
+    max_retries: int = 2,
+    backoff_range: Tuple[float, float] = _DEFAULT_BACKOFF_RANGE,
+    max_tokens: int = _OPENAI_MAX_OUTPUT_TOKENS,
+    api_key: Optional[str] = None,
+    sleep=time.sleep,
+    rng=random.uniform,
+) -> str:
+    """One OpenAI-compatible chat completion at temperature 0.
+
+    On HTTP 429 the call backs off a random interval in ``backoff_range``
+    (90-150s on the measured stack) and retries, up to ``max_retries`` extra
+    attempts. Usage is consumer-reported only, exposed via ``last_usage()``.
+    """
+    _set_last_usage(None)
+    url = base_url.rstrip("/") + "/chat/completions"
+    body = json.dumps({
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.0,
+        "max_tokens": max_tokens,
+        "stream": False,
+    }).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    attempts = max(0, int(max_retries)) + 1
+    data: Dict[str, Any] = {}
+    for attempt in range(attempts):
+        request = urllib.request.Request(url, data=body, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429 and attempt < attempts - 1:
+                sleep(float(rng(*backoff_range)))
+                continue
+            raise RuntimeError(f"OpenAI-compatible cookbook model call failed: {exc}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"OpenAI-compatible cookbook model call failed: {exc}") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError("OpenAI-compatible cookbook model returned a non-object response")
+    usage = data.get("usage")
+    if isinstance(usage, dict):
+        _set_last_usage(_usage_from_counts(usage.get("prompt_tokens"), usage.get("completion_tokens")))
+    choices = data.get("choices")
+    message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    text = clean_recipe_text(content or "", 6000)
+    if not text:
+        raise RuntimeError("OpenAI-compatible cookbook model returned an empty response")
+    return text
 
 def ingest_cookbook(
     cookbook: str,
@@ -195,6 +467,7 @@ def ingest_cookbook(
     client_id: str,
     source_event_ids: List[str],
     model: str,
+    backend: str = _DEFAULT_BACKEND,
     timeout: float = 60.0,
 ) -> None:
     meta = {
@@ -204,6 +477,8 @@ def ingest_cookbook(
         "source_event_ids": source_event_ids,
         "summary_source": "ollama_cookbook_worker_v1",
         "cookbook_model": model,
+        "cookbook_backend": backend,
+        "cookbook_prompt_template_sha256": COOKBOOK_PROMPT_TEMPLATE_SHA256,
         "created_at": int(time.time()),
     }
     cmd = [
@@ -228,7 +503,6 @@ def ingest_cookbook(
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.strip() or proc.stdout[:500] or f"ingest failed rc={proc.returncode}")
 
-
 def run_worker(
     *,
     storage_dir: Path,
@@ -238,19 +512,43 @@ def run_worker(
     tenant_id: str = "openclaw",
     client_id: str = "hermes",
     model: str = _DEFAULT_MODEL,
+    backend: str = _DEFAULT_BACKEND,
+    base_url: str = _DEFAULT_OPENAI_URL,
+    api_key: Optional[str] = None,
+    max_retries: int = 2,
     ollama_url: str = _DEFAULT_OLLAMA_URL,
     min_events: int = 1,
     limit: int = 12,
     dry_run: bool = False,
     timeout: float = 120.0,
 ) -> Dict[str, Any]:
+    if backend not in ("ollama", "openai"):
+        raise ValueError(f"unsupported cookbook backend: {backend}")
     items = load_state_items(storage_dir)
     events = pending_tool_events(items, limit=limit)
     if len(events) < min_events:
         return {"ok": True, "distilled": False, "reason": "not_enough_events", "pending_events": len(events)}
     prompt = build_cookbook_prompt(events)
-    cookbook = call_ollama(prompt, model=model, base_url=ollama_url, timeout=timeout)
     source_ids = [event["event_id"] for event in events]
+    _set_last_usage(None)
+    try:
+        if backend == "openai":
+            cookbook = call_openai(
+                prompt, model=model, base_url=base_url, timeout=timeout,
+                max_retries=max_retries, api_key=api_key,
+            )
+        else:
+            cookbook = call_ollama(prompt, model=model, base_url=ollama_url, timeout=timeout)
+    except Exception as exc:
+        # Failed distillations are metered (maintenance bucket, failed_calls)
+        # and the source events stay pending — nothing is marked covered.
+        record_distillation_call(
+            storage_dir, ok=False, backend=backend, model=model,
+            usage=last_usage(), source_event_ids=source_ids,
+            event_count=len(events), dry_run=dry_run, error=str(exc),
+        )
+        raise
+    usage = last_usage()
     if not dry_run:
         if launcher is None:
             raise ValueError("launcher is required unless dry_run=True")
@@ -264,27 +562,45 @@ def run_worker(
             client_id=client_id,
             source_event_ids=source_ids,
             model=model,
+            backend=backend,
             timeout=timeout,
         )
+    metering_row = record_distillation_call(
+        storage_dir, ok=True, backend=backend, model=model,
+        usage=usage, source_event_ids=source_ids,
+        event_count=len(events), dry_run=dry_run,
+    )
     return {
         "ok": True,
         "distilled": True,
         "dry_run": dry_run,
+        "backend": backend,
         "model": model,
+        "prompt_template_sha256": COOKBOOK_PROMPT_TEMPLATE_SHA256,
+        "usage": usage,
+        "metering": metering_row,
         "event_count": len(events),
         "source_event_ids": source_ids,
+        "cookbook": cookbook,
         "cookbook_preview": cookbook[:1000],
     }
 
-
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Distill DML tool outcome events into cookbook recipes using Ollama.")
+    parser = argparse.ArgumentParser(description="Distill DML tool outcome events into cookbook recipes.")
     parser.add_argument("--storage-dir", required=True, type=Path)
     parser.add_argument("--launcher", type=Path)
     parser.add_argument("--config-path", type=Path)
     parser.add_argument("--session-id", default="hermes-default")
     parser.add_argument("--tenant-id", default="openclaw")
     parser.add_argument("--client-id", default="hermes")
+    parser.add_argument("--backend", choices=("ollama", "openai"),
+                        default=os.environ.get("DAYSTROM_COOKBOOK_BACKEND", _DEFAULT_BACKEND))
+    parser.add_argument("--base-url", default=os.environ.get("DAYSTROM_COOKBOOK_BASE_URL", _DEFAULT_OPENAI_URL),
+                        help="OpenAI-compatible base URL (backend=openai).")
+    parser.add_argument("--api-key", default=os.environ.get("DAYSTROM_COOKBOOK_API_KEY"),
+                        help="Optional bearer token for the OpenAI-compatible endpoint.")
+    parser.add_argument("--max-retries", type=int, default=2,
+                        help="Extra attempts after an HTTP 429 (90-150s backoff each).")
     parser.add_argument("--model", default=os.environ.get("DAYSTROM_COOKBOOK_MODEL", _DEFAULT_MODEL))
     parser.add_argument("--ollama-url", default=os.environ.get("OLLAMA_HOST", _DEFAULT_OLLAMA_URL))
     parser.add_argument("--min-events", type=int, default=1)
@@ -313,7 +629,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())
