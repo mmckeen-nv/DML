@@ -1,0 +1,56 @@
+# M16 Track A live-runtime DML profile for the Hermes dml-m16 profile.
+# Derived from dml_gpu_only.yaml, adapted to this host: no CUDA, no local
+# Ollama. Embeddings are local sentence-transformers on CPU (strict, no
+# random fallback); the LLM summarizer is not required (the wrapper and the
+# Hermes provider both use --summary-policy cheap / deterministic paths and
+# the wrapper overrides strict_llm_required=False).
+#
+# Substrate: DML repo HEAD 0ef95be, which contains the M15-measured
+# extractive-first compactor tier and lazy compaction policy code. Those are
+# harness-runner flags (--compactor extractive-first / --compaction-policy
+# lazy); the live wrapper/provider path exposes no knob for them, so nothing
+# here selects or tunes them.
+
+# Core retrieval behavior
+capacity: 4000
+dml_top_k: 8
+token_budget: 800
+
+# Local strict embeddings, CPU.
+embedding_model: sentence-transformers/all-MiniLM-L6-v2
+embedding_device: cpu
+
+# No local LLM required for the memory-write path.
+llm_backend: ollama
+model_name: llama3:8b
+strict_embedding_required: true
+strict_llm_required: false
+
+# Persistence (the wrapper also pins persistence.path=dml_state.jsonl).
+storage_dir: /Users/markmckeen/dev/DML-test-run/m16-store
+ingest_persist_mode: dml_only
+persistence:
+  enable: true
+  path: ./dml_state.jsonl
+  interval_sec: 120
+
+# Agentic mode for richer metadata routing
+"dml.agentic_mode.enabled": true
+
+# Persistent RAG sidecar disabled: no faiss on this host and the provider
+# retrieves with --ground-truth-policy never.
+rag_store:
+  enable: false
+  path: ./rag_index.faiss
+  meta_path: ./rag_meta.json
+  backend: faiss
+  dim: 384
+
+# Daystrom Personality Matrix runtime loop.
+dpm:
+  enable: true
+  mode: active-write
+  preference_graph_path: ./dpm_preference_graph.json
+  relationship_id: relationship:hermes-m16
+  project_id: project:hermes-m16
+  token_budget: 80

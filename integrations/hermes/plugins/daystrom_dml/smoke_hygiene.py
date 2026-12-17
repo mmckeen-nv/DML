@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -172,7 +173,22 @@ def main() -> int:
             return {}
 
     fake = FakeProvider()
-    normal_prefetch = fake.prefetch("hello")
+
+    def queued_prefetch(provider, query, timeout=10.0):
+        # M16 Track A: recall is computed off the critical path (Hermes caps
+        # external prefetch at 8s; each DML subprocess call costs more). Drive
+        # the queued path: queue, wait for the worker, then consume.
+        provider.queue_prefetch(query)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            with provider._lock:
+                pending = provider._queued_prefetch
+            if pending:
+                break
+            time.sleep(0.01)
+        return provider.prefetch(query)
+
+    normal_prefetch = queued_prefetch(fake, "hello")
     assert "Daystrom Personality Matrix Overlay" in normal_prefetch, normal_prefetch
     assert "DML Active Continuity" in normal_prefetch, normal_prefetch
     assert "DML Retrieved Memory" in normal_prefetch, normal_prefetch
@@ -181,14 +197,14 @@ def main() -> int:
 
     heuristic_fake = FakeProvider()
     heuristic_fake.retrieval_policy = "heuristic"
-    heuristic_prefetch = heuristic_fake.prefetch("hello")
+    heuristic_prefetch = queued_prefetch(heuristic_fake, "hello")
     assert "Daystrom Personality Matrix Overlay" in heuristic_prefetch, heuristic_prefetch
     assert "DML Active Continuity" not in heuristic_prefetch, heuristic_prefetch
     assert "DML Retrieved Memory" not in heuristic_prefetch, heuristic_prefetch
     assert heuristic_fake.resume_calls == 0, heuristic_fake.resume_calls
     assert heuristic_fake.retrieve_calls == 0, heuristic_fake.retrieve_calls
 
-    explicit_prefetch = fake.prefetch("rehydrate context after compaction")
+    explicit_prefetch = queued_prefetch(fake, "rehydrate context after compaction")
     assert "Daystrom Personality Matrix Overlay" in explicit_prefetch, explicit_prefetch
     assert "DML Active Continuity" in explicit_prefetch, explicit_prefetch
     assert "DML Retrieved Memory" in explicit_prefetch, explicit_prefetch

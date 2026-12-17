@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -104,6 +105,21 @@ def _provider(plugin, *, mode="disabled", decision=None, fail_dcn=False, promoti
             os.environ["DAYSTROM_DCN_PROMOTION_EVIDENCE"] = old_promotion
 
 
+def _prefetch(provider, query, timeout=10.0):
+    """M16 Track A: recall is computed off the critical path by queue_prefetch
+    (Hermes caps synchronous external prefetch at 8s; a DML subprocess call
+    costs more). Drive queue -> wait -> consume."""
+    provider.queue_prefetch(query)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        with provider._lock:
+            done = provider._queued_prefetch != ""
+        if done:
+            break
+        time.sleep(0.01)
+    return provider.prefetch(query)
+
+
 def main() -> int:
     plugin = _load_plugin()
 
@@ -112,7 +128,7 @@ def main() -> int:
     # Disabled skips DCN telemetry, but retrieval_policy=always still makes DML
     # part of ordinary core operations rather than an explicit-recall opt-in.
     disabled = _provider(plugin, mode="disabled")
-    disabled_prefetch = disabled.prefetch("hello")
+    disabled_prefetch = _prefetch(disabled, "hello")
     assert "Daystrom Personality Matrix Overlay" in disabled_prefetch, disabled_prefetch
     assert "DML Active Continuity" in disabled_prefetch, disabled_prefetch
     assert disabled.resume_calls == 1, disabled.resume_calls
@@ -123,7 +139,7 @@ def main() -> int:
     # Explicit heuristic policy preserves the old long-horizon gate when desired.
     plugin_heuristic_disabled = _load_plugin({"retrieval_policy": "heuristic"})
     disabled_heuristic = _provider(plugin_heuristic_disabled, mode="disabled")
-    disabled_heuristic_prefetch = disabled_heuristic.prefetch("resume from the previous task where we left off")
+    disabled_heuristic_prefetch = _prefetch(disabled_heuristic, "resume from the previous task where we left off")
     assert "Daystrom Personality Matrix Overlay" in disabled_heuristic_prefetch, disabled_heuristic_prefetch
     assert "DML Active Continuity" in disabled_heuristic_prefetch, disabled_heuristic_prefetch
     assert disabled_heuristic.resume_calls == 1, disabled_heuristic.resume_calls
@@ -131,7 +147,7 @@ def main() -> int:
 
     # Observe-only records intent but returns the same core always-retrieve behavior.
     observe = _provider(plugin, mode="observe_only")
-    observe_prefetch = observe.prefetch("hello")
+    observe_prefetch = _prefetch(observe, "hello")
     assert observe_prefetch == disabled_prefetch, (observe_prefetch, disabled_prefetch)
     assert observe.overlay_calls == 1, observe.overlay_calls
     assert observe.resume_calls == 1, observe.resume_calls
@@ -145,7 +161,7 @@ def main() -> int:
     assert "hello" not in str(observations), observations
 
     observe_heuristic = _provider(plugin_heuristic_disabled, mode="observe_only")
-    greeting_prefetch = observe_heuristic.prefetch("hello")
+    greeting_prefetch = _prefetch(observe_heuristic, "hello")
     assert "Daystrom Personality Matrix Overlay" in greeting_prefetch, greeting_prefetch
     assert "DML Active Continuity" not in greeting_prefetch, greeting_prefetch
     assert observe_heuristic.resume_calls == 0, observe_heuristic.resume_calls
@@ -156,7 +172,7 @@ def main() -> int:
 
     # Active-read default turn: DML retrieval is enabled by default.
     active_casual = _provider(plugin, mode="active_read")
-    active_casual_prefetch = active_casual.prefetch("hello")
+    active_casual_prefetch = _prefetch(active_casual, "hello")
     assert "Daystrom Personality Matrix Overlay" in active_casual_prefetch, active_casual_prefetch
     assert "DML Active Continuity" in active_casual_prefetch, active_casual_prefetch
     assert active_casual.overlay_calls == 1, active_casual.overlay_calls
@@ -172,7 +188,7 @@ def main() -> int:
     # Explicit heuristic policy preserves the old long-horizon gate when desired.
     plugin_heuristic = _load_plugin({"retrieval_policy": "heuristic"})
     heuristic_casual = _provider(plugin_heuristic, mode="active_read")
-    heuristic_prefetch = heuristic_casual.prefetch("hello")
+    heuristic_prefetch = _prefetch(heuristic_casual, "hello")
     assert "Daystrom Personality Matrix Overlay" in heuristic_prefetch, heuristic_prefetch
     assert "DML Active Continuity" not in heuristic_prefetch, heuristic_prefetch
     assert heuristic_casual.retrieve_calls == 0, heuristic_casual.retrieve_calls
@@ -182,7 +198,7 @@ def main() -> int:
 
     # Active-read long-horizon turn: DCN chooses DPM + DML continuity/retrieval.
     active_resume = _provider(plugin, mode="active_read")
-    active_resume_prefetch = active_resume.prefetch("resume from the previous task where we left off")
+    active_resume_prefetch = _prefetch(active_resume, "resume from the previous task where we left off")
     assert "Daystrom Personality Matrix Overlay" in active_resume_prefetch, active_resume_prefetch
     assert "DML Active Continuity" in active_resume_prefetch, active_resume_prefetch
     assert "DML Retrieved Memory" in active_resume_prefetch, active_resume_prefetch
@@ -194,7 +210,7 @@ def main() -> int:
     # retrieval_policy can still explicitly disable DML retrieval.
     plugin_never = _load_plugin({"retrieval_policy": "never"})
     never_provider = _provider(plugin_never, mode="active_read")
-    never_prefetch = never_provider.prefetch("resume from the previous task where we left off")
+    never_prefetch = _prefetch(never_provider, "resume from the previous task where we left off")
     assert "Daystrom Personality Matrix Overlay" in never_prefetch, never_prefetch
     assert "DML Active Continuity" not in never_prefetch, never_prefetch
     assert never_provider.retrieve_calls == 0, never_provider.retrieve_calls
@@ -204,7 +220,7 @@ def main() -> int:
 
     # Active-read contradiction: DCN suppresses stale DPM and skips DML.
     active_suppress = _provider(plugin, mode="active_read")
-    suppressed = active_suppress.prefetch("Current-turn contradiction: do not use personality overlay for this reply")
+    suppressed = _prefetch(active_suppress, "Current-turn contradiction: do not use personality overlay for this reply")
     assert "Daystrom Personality Matrix Overlay" not in suppressed, suppressed
     assert "DML Active Continuity" not in suppressed, suppressed
     assert active_suppress.overlay_calls == 0, active_suppress.overlay_calls
@@ -214,7 +230,7 @@ def main() -> int:
 
     # Active-read DCN failure falls back to legacy behavior.
     active_fallback = _provider(plugin, mode="active_read", fail_dcn=True)
-    fallback_prefetch = active_fallback.prefetch("resume from the previous task where we left off")
+    fallback_prefetch = _prefetch(active_fallback, "resume from the previous task where we left off")
     assert fallback_prefetch == disabled_prefetch, (fallback_prefetch, disabled_prefetch)
     assert active_fallback.resume_calls == 1, active_fallback.resume_calls
     assert active_fallback.retrieve_calls == 1, active_fallback.retrieve_calls
@@ -224,7 +240,7 @@ def main() -> int:
 
     # Active-learn fails closed to active-read without governed promotion evidence.
     active_learn_ungated = _provider(plugin, mode="active_learn")
-    ungated_prefetch = active_learn_ungated.prefetch("hello")
+    ungated_prefetch = _prefetch(active_learn_ungated, "hello")
     assert "Daystrom Personality Matrix Overlay" in ungated_prefetch, ungated_prefetch
     assert active_learn_ungated.dcn_requested_mode == "active_learn", active_learn_ungated.dcn_requested_mode
     assert active_learn_ungated.dcn_mode == "active_read", active_learn_ungated.dcn_mode
@@ -242,7 +258,7 @@ def main() -> int:
         "hygiene": {"passed": True, "artifact_hash": "hyghash"},
     }
     active_learn = _provider(plugin, mode="active_learn", promotion=promotion)
-    learned_prefetch = active_learn.prefetch("resume from the previous task where we left off")
+    learned_prefetch = _prefetch(active_learn, "resume from the previous task where we left off")
     assert "Daystrom Personality Matrix Overlay" in learned_prefetch, learned_prefetch
     assert "DML Active Continuity" in learned_prefetch, learned_prefetch
     assert active_learn.dcn_mode == "active_learn", active_learn.dcn_mode
