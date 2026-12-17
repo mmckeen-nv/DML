@@ -173,3 +173,19 @@ docker run -d --name vllm-policy --restart unless-stopped --gpus all -p 8001:800
 - v5 is a 9B LoRA tuned for the DML surface: on open-ended general tasks it will lose to the frontier model. Don't give it general-agent duty.
 - Its abstention discipline is strict by design — an empty-evidence answer *is* the correct behavior (that's the anti-fabrication floor, not a bug).
 - Keep the prompt surface `no-phantom-citation-v5` (the runner's pin); the provider already emits it.
+
+---
+
+## 11. Topology correction (2026-12-17): never route the turn-loop over the VPN
+
+The lab machine (192.168.50.133) is the DEV/MEASUREMENT station. The swarm is remote over a VPN — routing agent memory traffic to 133 adds VPN latency to every turn. Split by latency sensitivity:
+
+**Co-located with the swarm (same host or same LAN — the turn-loop path):**
+- The DML server + store (§4.1). Menus, drills, and event capture are in the agent's critical path; budget <100ms. If the swarm host has no GPU, that's fine — the server is CPU-only (embeddings are local MiniLM on CPU; compaction is extractive = zero model calls).
+- The OpenCode/Hermes/OpenClaw adapters point at the LOCAL server (`http://127.0.0.1:8791` or the swarm LAN IP), never at 133.
+
+**Remote-tolerant (idle-time paths — may stay on 133 or run anywhere):**
+- The cookbook distillation worker (300s-interval batch). If it must reach the store from 133 over the VPN, give it a *replica*: rsync the store file to 133 on an interval, distill there, push recipes back — OR simpler and preferred: run the 4B on the swarm host too (the container spec in §10 needs only ~22GB at 0.30 utilization).
+- The v5 policy lane (§10) serves agent inference — that's turn-loop for its lane: co-locate it with the swarm as well.
+
+**133 keeps only:** the sealed evidence (it's the evidence vault), and optionally a distillation replica. Nothing in the agents' turn loop crosses the VPN.
