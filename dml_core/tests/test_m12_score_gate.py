@@ -824,12 +824,8 @@ def test_clause5_fail_closed_on_estimated_served_counts(control_evidence):
 # CLI.
 # ---------------------------------------------------------------------------
 
-def test_cli_scores_an_attempt_dir(control_evidence, tmp_path):
-    from test_m12_longhaul_runner import write_mini_workload
-
-    workload = tmp_path / "workload"
-    _events, queries, manifest, _bytes = write_mini_workload(workload)
-    rows = make_rows(queries, manifest)
+def _write_cli_attempt(tmp_path, rows, queries, manifest, lifecycle=None,
+                       extra_lifecycle_files=None):
     attempt = tmp_path / "attempt"
     (attempt / "freeze").mkdir(parents=True)
     (attempt / "lifecycle").mkdir(parents=True)
@@ -838,9 +834,22 @@ def test_cli_scores_an_attempt_dir(control_evidence, tmp_path):
         encoding="utf-8")
     (attempt / "freeze" / "workload-manifest.json").write_text(
         json.dumps(manifest, sort_keys=True, indent=1) + "\n", encoding="utf-8")
-    for name, snapshot in make_lifecycle().items():
+    for name, snapshot in (lifecycle or make_lifecycle()).items():
         (attempt / "lifecycle" / f"{name}.json").write_text(
             json.dumps(snapshot, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+    for name, block in (extra_lifecycle_files or {}).items():
+        (attempt / "lifecycle" / name).write_text(
+            json.dumps(block, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+    return attempt
+
+
+def test_cli_scores_an_attempt_dir(control_evidence, tmp_path):
+    from test_m12_longhaul_runner import write_mini_workload
+
+    workload = tmp_path / "workload"
+    _events, queries, manifest, _bytes = write_mini_workload(workload)
+    rows = make_rows(queries, manifest)
+    attempt = _write_cli_attempt(tmp_path, rows, queries, manifest)
     out = tmp_path / "scorecard.json"
     code = gate.main(["--attempt", str(attempt), "--workload", str(workload),
                       "--control-evidence", str(control_evidence), "--out", str(out)])
@@ -855,6 +864,56 @@ def test_cli_scores_an_attempt_dir(control_evidence, tmp_path):
     assert scorecard["clauses"]["clause_1"]["pass"] is False
     assert [scorecard["clauses"][f"clause_{i}"]["pass"] for i in (2, 3, 4)] == [True] * 3
     assert scorecard["clauses"]["clause_5"]["pass"] is False
+
+
+def test_cli_declared_compaction_block_scores_identically_to_api(control_evidence,
+                                                                 tmp_path):
+    """M14 Track A regression: lifecycle/compaction.json is a declared
+    non-snapshot block; the CLI must reproduce the score() API scorecard
+    that excluded it (the longhaul6 sealed-scorecard seam)."""
+    from test_m12_longhaul_runner import write_mini_workload
+
+    workload = tmp_path / "workload"
+    _events, queries, manifest, _bytes = write_mini_workload(workload)
+    rows = make_rows(queries, manifest)
+    compaction = {"schema_version": "dml.m14.lifecycle-compaction.v1",
+                  "policy": "extractive-first", "triggers": []}
+    attempt = _write_cli_attempt(tmp_path, rows, queries, manifest,
+                                 extra_lifecycle_files={
+                                     "compaction.json": compaction})
+    out = tmp_path / "scorecard.json"
+    code = gate.main(["--attempt", str(attempt), "--workload", str(workload),
+                      "--control-evidence", str(control_evidence), "--out", str(out)])
+    assert code == 1  # honestly scored FAIL, never the loading-seam ERROR
+    cli_scorecard = json.loads(out.read_text())
+    api_scorecard = gate.score(rows, queries, manifest, lifecycle=make_lifecycle(),
+                               economics=None,
+                               control_evidence=str(control_evidence),
+                               control_scorecard=None)
+    assert cli_scorecard == api_scorecard
+    assert cli_scorecard["overall"] == "FAIL"
+
+
+def test_cli_undeclared_lifecycle_artifact_fails_closed(control_evidence, tmp_path):
+    """An unknown lifecycle/*.json matching neither the ledger schema nor the
+    declared exclusion list must ERROR, never score."""
+    from test_m12_longhaul_runner import write_mini_workload
+
+    workload = tmp_path / "workload"
+    _events, queries, manifest, _bytes = write_mini_workload(workload)
+    rows = make_rows(queries, manifest)
+    attempt = _write_cli_attempt(tmp_path, rows, queries, manifest,
+                                 extra_lifecycle_files={
+                                     "mystery.json": {"schema_version":
+                                                      "dml.m14.undeclared.v1"}})
+    out = tmp_path / "scorecard.json"
+    code = gate.main(["--attempt", str(attempt), "--workload", str(workload),
+                      "--control-evidence", str(control_evidence), "--out", str(out)])
+    assert code == 2
+    scorecard = json.loads(out.read_text())
+    assert scorecard["overall"] == "ERROR"
+    assert "mystery.json" in scorecard["error"]
+    assert "LIFECYCLE_NON_SNAPSHOT" in scorecard["error"]
 
 
 def test_cli_error_and_fail_exit_codes(control_evidence, tmp_path):

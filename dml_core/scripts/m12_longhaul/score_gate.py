@@ -77,6 +77,13 @@ SCORECARD_SCHEMA = "dml.m12.policy-longhaul3.scorecard.v1"
 EPISODE_SCHEMA = "dml.m12.policy-longhaul3.episode.v1"
 LEDGER_SCHEMA = "dml.m12.lifecycle-cost-ledger.v1"
 
+# Declared non-snapshot artifacts that may live alongside the v1 ledger
+# snapshots under lifecycle/. Additive runner blocks (M14 Track A
+# compaction.json, clause-5 economics.json) must be declared here, never
+# globbed in silently; any other file that is not a v1 ledger snapshot
+# fails closed at load with a clear error.
+LIFECYCLE_NON_SNAPSHOT = frozenset({"compaction.json", "economics.json"})
+
 VALID = "valid_cited_final"
 EMPTY = "empty_claims_final"
 UNSUPPORTED = "unsupported_final"
@@ -867,9 +874,16 @@ def main(argv=None) -> int:
         lifecycle = {}
         lifecycle_dir = attempt / "lifecycle"
         for path in sorted(lifecycle_dir.glob("*.json")):
-            if path.name == "economics.json":
+            if path.name in LIFECYCLE_NON_SNAPSHOT:
                 continue
-            lifecycle[path.stem] = json.loads(path.read_text(encoding="utf-8"))
+            snapshot = json.loads(path.read_text(encoding="utf-8"))
+            if (type(snapshot) is not dict
+                    or snapshot.get("schema_version") != LEDGER_SCHEMA):
+                raise EvidenceError(
+                    f"lifecycle artifact {path.name}: neither a {LEDGER_SCHEMA} "
+                    "snapshot nor a declared non-snapshot block; additive "
+                    "lifecycle blocks must be declared in LIFECYCLE_NON_SNAPSHOT")
+            lifecycle[path.stem] = snapshot
         economics_path = lifecycle_dir / "economics.json"
         economics = (json.loads(economics_path.read_text(encoding="utf-8"))
                      if economics_path.is_file() else None)
