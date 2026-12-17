@@ -122,3 +122,54 @@ Per agent: `retrieval_policy never` + remove the post_tool_call hook → the age
 - Gate evidence and design history: `docs/m15-gate-longhaul6-2026-12-16.md`, `docs/m16-charter-2026-12-16.md` (amendments 1–3 are the cookbook semantics), `docs/artifacts/m16-battery-run2-report-2026-12-17.md`
 - Server: `dml_core/daystrom_dml/server.py` (`/health`, `/metrics`); concurrency qualification: `docs/production-concurrency-2026-09-19.md`
 - vllm-small station: 192.168.50.133:8000 (qwen3-4b; restart policy unless-stopped; leave its GPU cap at 0.30)
+
+---
+
+## 10. The v5 policy lane (added 2026-12-17) — the memory-trained model
+
+Two models, two jobs — do not conflate:
+
+| model | job | serving |
+|---|---|---|
+| `Qwen/Qwen3-4B-Instruct-2507` (rev `cdbee75f…`, served name `qwen3-4b`) | central memory actions: cookbook distillation, model-tier compaction escalation | vllm-small spec in §3 |
+| **qwen3.5-9B + v5 LoRA** (the fine-tune) | the memory-*native* policy: retrieve-first, drill-down, cite, abstain — the one model measured to actually consult the lattice | this section |
+
+**Why it exists in the deployment:** the M16 battery's decisive finding was that a general model never consulted the cookbooks (0 drills / 42 runs) while the v5 policy drills as trained behavior (12-0 detail_drilldown wins at the longhaul5 gate). Any demo lane meant to *show* memory-driven behavior needs v5 in the loop.
+
+### Transfer (weights never touch GitHub — standing rule)
+
+```bash
+# from the deployment host:
+sshpass -p '<lab password>' scp -r test@192.168.50.133:/home/test/dml-debug/m10-candidate-v5-20261113 ./dml-policy-v5
+# verify BEFORE serving:
+sha256sum dml-policy-v5/checkpoint/adapter_model.safetensors   # af23908a92d6b9169ae339fedbcd4573bf83b56ff87c3be57edc50336ae5408c
+sha256sum dml-policy-v5/checkpoint/adapter_config.json          # d3960dc0…(full sha in manifest.json on 133)
+sha256sum dml-policy-v5/manifest.json                           # f537d4d0…
+```
+
+### Serve (vLLM LoRA)
+
+```bash
+docker run -d --name vllm-policy --restart unless-stopped --gpus all -p 8001:8000 \
+  -v ~/.cache/huggingface:/root/.cache/huggingface \
+  -v $PWD/dml-policy-v5:/policy:ro \
+  vllm/vllm-openai@sha256:04563c302537a91aa49ebdfbceda96111c5712275999b7e8804fa598f0b5641d \
+  --model Qwen/Qwen3.5-9B --enable-lora \
+  --lora-modules dml-policy-v5=/policy/checkpoint \
+  --max-model-len 8192 --gpu-memory-utilization 0.45
+```
+
+(If the base-id `Qwen/Qwen3.5-9B` doesn't resolve, read the manifest's `base_model` field on 133 — it pins the exact base.) Verify: `curl :8001/v1/models` lists `dml-policy-v5`; a temp-0/seed-0 completion sanity check. GPU budget: vllm-small 0.30 + policy 0.45 coexist on one card; the swarm's main model needs its own headroom.
+
+### Wiring the lane
+
+- **Memory-clerk pattern (recommended):** 2–3 swarm agents run on v5 and own retrieval/synthesis for the swarm; general agents ask the clerks. This sidesteps the general-model no-drill finding entirely.
+- **Contrast lane (the demo beat):** run one task family twice live — general model (memory available, likely unused) vs v5 (drills, cites, abstains on empty evidence). The 0/42 vs 12/12 contrast is the measured headline.
+- v5 agents get the same provider/hook wiring as §4.2 with the profile's model pointed at `:8001` (`dml-policy-v5`). Keep `temperature 0`, `seed 0`.
+- The v5 episode surface is transport-native `retrieve`/`final` (its trained surface); the cookbook menu/drill path from §4 rides unchanged on top.
+
+### Cautions
+
+- v5 is a 9B LoRA tuned for the DML surface: on open-ended general tasks it will lose to the frontier model. Don't give it general-agent duty.
+- Its abstention discipline is strict by design — an empty-evidence answer *is* the correct behavior (that's the anti-fabrication floor, not a bug).
+- Keep the prompt surface `no-phantom-citation-v5` (the runner's pin); the provider already emits it.
