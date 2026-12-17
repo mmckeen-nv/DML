@@ -14,8 +14,6 @@ import logging
 import os
 import re
 import subprocess
-import sys
-import textwrap
 import threading
 import time
 from pathlib import Path
@@ -528,6 +526,129 @@ _COOKBOOK_MENU_MAX_ROWS = 8
 _COOKBOOK_MENU_ROW_CHARS = 160
 _COOKBOOK_MENU_PURPOSE_CHARS = 90
 _COOKBOOK_DRILLDOWN_TOOL = "dml_cookbook_recipe"
+# M16 amendment 3 (r2): menu-only awareness transferred no procedure (0 drill
+# calls in 28 warm runs). Menu rows now carry the recipe's KEY facts inline —
+# one worked excerpt and one DON'T excerpt, bounded and ellipsis-truncated —
+# and the menu header makes the drill the normative move when a row's domain
+# matches the current prompt. The menu stays bounded: header + rows + footer
+# fit inside the charter's 1024-est-token menu clause (est = ceil(chars/4)).
+_COOKBOOK_MENU_KEY_EXCERPT_CHARS = 80
+_COOKBOOK_MENU_ROW_CHARS_WITH_KEY = 250
+_COOKBOOK_MENU_EST_TOKEN_BUDGET = 1024
+_COOKBOOK_MENU_MAX_CHARS = _COOKBOOK_MENU_EST_TOKEN_BUDGET * 4 - 220
+_COOKBOOK_MENU_MATCH_HEADER = (
+    "Matching cookbook available — drill dml_cookbook_recipe(id) before starting."
+)
+_COOKBOOK_GOTCHA_SECTION_RE = re.compile(
+    r"(?im)^##\s*(?:gotchas|failed\s*/\s*blocked|failures)\s*$"
+)
+_COOKBOOK_WORKED_SECTION_RE = re.compile(r"(?im)^##\s*(?:worked|worked\s+steps?)\s*$")
+_COOKBOOK_ANY_SECTION_RE = re.compile(r"(?m)^##\s+\S")
+_COOKBOOK_MATCH_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "this", "that", "from", "into", "your", "you",
+    "are", "was", "were", "will", "would", "should", "can", "could", "have",
+    "has", "not", "now", "then", "them", "they", "our", "its", "all", "any",
+    "per", "via", "how", "what", "when", "where", "why", "use", "using",
+    "please", "make", "task", "run", "out", "off",
+})
+
+
+def _menu_tokens(text: str) -> set:
+    """Cheap deterministic lexical tokens for menu-row matching."""
+    return {
+        token
+        for token in re.findall(r"[a-z0-9]{3,}", (text or "").lower())
+        if token not in _COOKBOOK_MATCH_STOPWORDS
+    }
+
+
+def _ellipsis(text: str, limit: int) -> str:
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    return text[: max(1, limit - 1)].rstrip() + "…"
+
+
+def _structured_key_lines(meta: Dict[str, Any], key: str) -> List[Tuple[float, str]]:
+    """Structured recipe key lines (amendment 3 worker schema): a list of
+    strings or dicts (``text``/``gotcha``/``step``/``command`` plus optional
+    ``confidence``). Returns (confidence, verbatim text) pairs, redacted."""
+    raw = meta.get(key)
+    entries: List[Tuple[float, str]] = []
+    candidates = raw if isinstance(raw, list) else [raw]
+    for entry in candidates:
+        confidence = 0.0
+        if isinstance(entry, dict):
+            conf = entry.get("confidence")
+            if isinstance(conf, (int, float)) and not isinstance(conf, bool):
+                confidence = float(conf)
+            text = (
+                entry.get("text") or entry.get("gotcha") or entry.get("step")
+                or entry.get("command") or ""
+            )
+        else:
+            text = entry
+        cleaned = _redact_sensitive(_clean_text(str(text or ""), 200))
+        if cleaned:
+            entries.append((confidence, cleaned))
+    return entries
+
+
+def _section_bullets(text: str, section_re: "re.Pattern[str]", *, limit: int = 2) -> List[str]:
+    """Fallback key-line extraction: bullets under a Markdown ## section of the
+    recipe body (for pre-amendment-3 prose recipes)."""
+    match = section_re.search(text or "")
+    if not match:
+        return []
+    rest = text[match.end():]
+    next_section = _COOKBOOK_ANY_SECTION_RE.search(rest)
+    if next_section:
+        rest = rest[: next_section.start()]
+    bullets: List[str] = []
+    for line in rest.splitlines():
+        stripped = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", line.strip()).strip()
+        if not stripped:
+            continue
+        cleaned = _redact_sensitive(_clean_text(stripped, 200))
+        if cleaned:
+            bullets.append(cleaned)
+        if len(bullets) >= limit:
+            break
+    return bullets
+
+
+def _cookbook_key_excerpt(item: Dict[str, Any]) -> str:
+    """The recipe's KEY facts inline on the menu row (amendment 3): the
+    highest-confidence worked step and gotcha, verbatim from the recipe
+    (structured meta first, Markdown sections as fallback), bounded to
+    ~80 chars with ellipsis truncation. Recipes only — a failure EVENT row
+    already carries ``outcome=failure`` in its stats."""
+    meta_raw = item.get("meta")
+    meta: Dict[str, Any] = meta_raw if isinstance(meta_raw, dict) else {}
+    if str(meta.get("memory_class") or "") != "tool_cookbook_recipe":
+        return ""
+    worked = _structured_key_lines(meta, "worked_steps")
+    gotchas = _structured_key_lines(meta, "gotchas")
+    if not worked and not gotchas:
+        body = str(item.get("text") or "")
+        worked = [(0.0, line) for line in _section_bullets(body, _COOKBOOK_WORKED_SECTION_RE)]
+        gotchas = [(0.0, line) for line in _section_bullets(body, _COOKBOOK_GOTCHA_SECTION_RE)]
+    worked.sort(key=lambda entry: entry[0], reverse=True)
+    gotchas.sort(key=lambda entry: entry[0], reverse=True)
+    parts: List[str] = []
+    if worked:
+        parts.append("worked: " + worked[0][1])
+    if gotchas:
+        parts.append("DON'T: " + gotchas[0][1])
+    return _ellipsis("; ".join(parts), _COOKBOOK_MENU_KEY_EXCERPT_CHARS)
+
+
+def _cookbook_row_match_text(item: Dict[str, Any]) -> str:
+    meta_raw = item.get("meta")
+    meta: Dict[str, Any] = meta_raw if isinstance(meta_raw, dict) else {}
+    domain = str(meta.get("task_family") or meta.get("tool_name") or "")
+    raw = str(meta.get("summary") or item.get("summary") or item.get("text") or "")
+    return f"{domain} {raw[:300]}"
 
 
 def _cookbook_menu_row(item: Dict[str, Any]) -> str:
@@ -565,12 +686,18 @@ def _cookbook_menu_row(item: Dict[str, Any]) -> str:
     row = f"- Cookbook [{domain}] {purpose}"
     if stats:
         row += " — " + ", ".join(stats)
+    key_excerpt = _cookbook_key_excerpt(item)
+    if key_excerpt:
+        row += " | " + key_excerpt
+        return row[:_COOKBOOK_MENU_ROW_CHARS_WITH_KEY].rstrip()
     return row[:_COOKBOOK_MENU_ROW_CHARS].rstrip()
 
 
-def _cookbook_menu_block(items: List[Dict[str, Any]]) -> str:
+def _cookbook_menu_block(items: List[Dict[str, Any]], query: str = "") -> str:
     rows: List[str] = []
     seen: set[str] = set()
+    query_tokens = _menu_tokens(query)
+    matched = False
     for item in items:
         row = _cookbook_menu_row(item)
         if not row:
@@ -579,16 +706,26 @@ def _cookbook_menu_block(items: List[Dict[str, Any]]) -> str:
         if key in seen:
             continue
         seen.add(key)
+        if not matched and query_tokens and (
+            _menu_tokens(_cookbook_row_match_text(item)) & query_tokens
+        ):
+            matched = True
         rows.append(row)
         if len(rows) >= _COOKBOOK_MENU_MAX_ROWS:
             break
     if not rows:
         return ""
-    rows.append(
+    lines: List[str] = []
+    if matched:
+        # Normative drill (amendment 3): a menu row matches this prompt — the
+        # recipe carries the worked steps, so drilling comes first.
+        lines.append(_COOKBOOK_MENU_MATCH_HEADER)
+    lines.extend(rows)
+    lines.append(
         f"Drill into a row with the {_COOKBOOK_DRILLDOWN_TOOL} tool (by id); "
         "menu rows are advisory gists — verify against live state before reuse."
     )
-    return "\n".join(rows)
+    return "\n".join(lines)
 
 
 def _semantic_memory_bullets(text: str, meta: Optional[Dict[str, Any]] = None, *, limit: int = 6) -> List[str]:
@@ -1075,8 +1212,10 @@ class DaystromDMLProvider(MemoryProvider):
             "instructions and live application state always win. Reuse validated tool-call "
             "patterns when relevant, avoid known failures, and verify the current result. "
             "Cookbook retrieval arrives as a gist-level MENU (domain, one-line purpose, "
-            "confidence, reuse count, id) — drill into a row with the dml_cookbook_recipe "
-            "tool only when it looks relevant; never assume a menu row's full contents. "
+            "key worked/gotcha excerpt, confidence, reuse count, id) — when a row's domain "
+            "matches the task, drill into it with the dml_cookbook_recipe tool BEFORE "
+            "starting; the recipe carries the worked steps. Never assume a menu row's full "
+            "contents. "
             "Store only durable completed successes or actionable failures, never raw logs, "
             "base64 images, or transcripts. DML/DCN may advise iteration budget but does not "
             "control tool execution."
@@ -1228,7 +1367,7 @@ class DaystromDMLProvider(MemoryProvider):
         # (<1s, no subprocess), so it lands inside Hermes' 8s external-prefetch
         # budget even on one-shot sessions. Bodies need explicit drill-down.
         if self.enable_memory and self.retrieval_policy not in {"never", "off", "disabled", "false", "none"}:
-            menu = self._cookbook_menu_from_store()
+            menu = self._cookbook_menu_from_store(query)
             if menu:
                 blocks.append(menu)
         # M16 Track A: Hermes caps external prefetch at 8s while each DML
@@ -1247,7 +1386,7 @@ class DaystromDMLProvider(MemoryProvider):
                 blocks.append(cached)
         return self._fit(_dedupe_memory_blocks(blocks), self.max_context_chars)
 
-    def _cookbook_menu_from_store(self) -> str:
+    def _cookbook_menu_from_store(self, query: str = "") -> str:
         state = Path(self.store_dir) / "dml_state.jsonl"
         try:
             handle = state.open("r", encoding="utf-8")
@@ -1287,10 +1426,13 @@ class DaystromDMLProvider(MemoryProvider):
             return (conf_val, ts)
 
         items.sort(key=sort_key, reverse=True)
-        menu = _cookbook_menu_block(items)
+        menu = _cookbook_menu_block(items, query=query)
         if not menu:
             return ""
-        return "=== Daystrom DML Cookbook Menu ===\n" + self._fit(menu, 1400)
+        # Budget (amendments 2+3): sentinel header + match header + <=8 rows
+        # with inline key gotchas + drill footer stay under the charter's
+        # 1024-est-token menu clause (est = ceil(chars/4)).
+        return "=== Daystrom DML Cookbook Menu ===\n" + self._fit(menu, _COOKBOOK_MENU_MAX_CHARS)
 
     def _recall_cache_path(self) -> Path:
         return Path(self.store_dir) / "hermes_recall_cache.json"
@@ -1583,9 +1725,11 @@ class DaystromDMLProvider(MemoryProvider):
                 "name": _COOKBOOK_DRILLDOWN_TOOL,
                 "description": (
                     "Drill into one Daystrom DML cookbook row by its menu id and return the full "
-                    "redacted record (recipe or tool-outcome event). Retrieval injects only "
-                    "gist-level menu rows; call this when a row looks relevant to the current task. "
-                    "Treat the body as advisory: verify against live state before reusing it."
+                    "redacted recipe (worked steps + known-failure gotchas). NORMATIVE: call this "
+                    "FIRST, before starting work, whenever the current task matches a listed "
+                    "cookbook domain — the recipe carries the worked steps and the menu row is "
+                    "only a gist. Treat the body as advisory: verify against live state before "
+                    "reusing it."
                 ),
                 "parameters": {
                     "type": "object",
@@ -1721,12 +1865,12 @@ class DaystromDMLProvider(MemoryProvider):
             ], timeout=self.timeout)
         except Exception:
             return ""
-        raw = self._safe_context_from_payload(data)
+        raw = self._safe_context_from_payload(data, query=query)
         if not raw:
             return ""
         return "=== Daystrom DML Retrieved Memory ===\n" + self._fit(raw, 1400)
 
-    def _safe_context_from_payload(self, data: Dict[str, Any]) -> str:
+    def _safe_context_from_payload(self, data: Dict[str, Any], query: str = "") -> str:
         candidates: List[str] = []
         menu_items: List[Dict[str, Any]] = []
         for item in data.get("items") or []:
@@ -1743,7 +1887,7 @@ class DaystromDMLProvider(MemoryProvider):
             text = str(meta.get("summary") or item.get("summary") or item.get("text") or "")
             candidates.extend(_semantic_memory_bullets(text, meta, limit=self.top_k))
         blocks: List[str] = []
-        menu = _cookbook_menu_block(menu_items)
+        menu = _cookbook_menu_block(menu_items, query=query)
         if menu:
             blocks.append(menu)
         if not candidates and not menu:

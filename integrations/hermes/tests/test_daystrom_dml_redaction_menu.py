@@ -14,6 +14,7 @@ import json
 
 from integrations.hermes.plugins.daystrom_dml import (
     DaystromDMLProvider,
+    _COOKBOOK_MENU_ROW_CHARS_WITH_KEY,
     _cookbook_menu_block,
     _cookbook_menu_row,
     _redact_sensitive,
@@ -148,9 +149,11 @@ def test_cookbook_records_render_as_menu_rows_not_bodies():
     assert "## Worked" not in context
     assert "## Situation" not in context
     assert "dml_cookbook_recipe" in context
-    assert all(len(line) <= 160 for line in menu_lines)
-    # Bounded token count: 8 rows max + hint, each row <= 160 chars.
-    assert len(context) <= 8 * 160 + 200
+    # Amendment 3 (r2): rows may carry a bounded inline key excerpt, so the
+    # per-row bound is the with-key cap; the menu stays bounded overall.
+    assert all(len(line) <= _COOKBOOK_MENU_ROW_CHARS_WITH_KEY for line in menu_lines)
+    # Bounded token count: 8 rows max + hint, each row <= the with-key cap.
+    assert len(context) <= 8 * _COOKBOOK_MENU_ROW_CHARS_WITH_KEY + 300
 
 
 def test_cookbook_menu_row_redacts_secret_in_purpose():
