@@ -264,7 +264,13 @@ def test_config_defaults_and_overrides():
     provider._cfg = {}
     assert provider._history_fold_config() == _HISTORY_FOLD_DEFAULTS
     provider._cfg = {"history_fold": {"enabled": True, "k_turns": 8, "t_tokens": 2048, "fold_budget_tokens": 512}}
-    assert provider._history_fold_config() == {"enabled": True, "k_turns": 8, "t_tokens": 2048, "fold_budget_tokens": 512}
+    assert provider._history_fold_config() == {
+        "enabled": True,
+        "k_turns": 8,
+        "t_tokens": 2048,
+        "fold_budget_tokens": 512,
+        "kv_reload": False,  # M18 Track C: off unless declared
+    }
 
 
 def test_config_env_override(monkeypatch):
@@ -282,7 +288,7 @@ def test_metrics_passthrough_reports_policy_and_engine():
     provider._session_id = "sess"
     provider.fold_history(_messages())
     metrics = provider.history_fold_metrics()
-    assert metrics["policy"] == {"k_turns": 8, "t_tokens": 4096, "fold_budget_tokens": 1024}
+    assert metrics["policy"] == {"k_turns": 8, "t_tokens": 4096, "fold_budget_tokens": 1024, "kv_reload": False}
     assert metrics["engine"]["schema_version"] == "dml.m17.history-fold-metrics.v1"
     fold_events = [e for e in provider.dcn_observations() if e["event"] == "history_fold.fold"]
     assert fold_events and fold_events[0]["tokens_folded"] == 4120

@@ -578,7 +578,24 @@ _HISTORY_FOLD_DEFAULTS = {
     "k_turns": 12,
     "t_tokens": 4096,
     "fold_budget_tokens": 1024,
+    # M18 Track C: the restore-by-KV-reload fast lane. Off by default — the
+    # reload path also requires a live connector session (injected); without
+    # one the engine itself falls back to the verbatim text restore.
+    "kv_reload": False,
 }
+#: The connector's cache-route evidence labels (docs/vllm-cooperative-kv-
+#: connector.md; mirrored so this plugin imports without the DML tree). The
+#: provider NEVER assigns a route itself: the label surfaces only from
+#: connector-attested restore evidence, and a "miss" is not a reload.
+_KV_CACHE_ROUTES = ("gpu_apc", "cpu_fallback", "gpu_apc_and_cpu", "miss")
+_KV_ROUTE_MISS = "miss"
+#: Provider-side reload fallback reasons (execution stage; the engine's
+#: gate reasons pass through on the outcome's fallback_reason).
+_RELOAD_FALLBACK_MISS = "reload_miss"
+_RELOAD_FALLBACK_FAILED = "reload_failed"
+_RELOAD_FALLBACK_ATTESTATION_INVALID = "attestation_invalid"
+_RELOAD_FALLBACK_ATTESTATION_MISMATCH = "attestation_mismatch"
+_RELOAD_FALLBACK_CONNECTOR_UNAVAILABLE = "connector_unavailable"
 
 
 @runtime_checkable
@@ -1202,7 +1219,18 @@ class DaystromDMLProvider(MemoryProvider):
             "restoration_hits": 0,
             "restoration_misses": 0,
             "fold_errors": 0,
+            # M18 Track C: reload fast-lane drill counters.
+            "restoration_reloads": 0,
+            "restoration_text": 0,
         }
+        # M18 Track C: fallbacks-by-reason (engine gate reasons + provider
+        # execution reasons) and connector-attested reload routes.
+        self._fold_fallback_reasons: Dict[str, int] = {}
+        self._reload_routes: Dict[str, int] = {}
+        # M18 Track C: the live cooperative-KV connector session (structural:
+        # serving_identity() + restore_checkpoint(directive)). None — the
+        # default — means no reload lane: the engine gate falls back to text.
+        self._kv_connector: Optional[Any] = None
 
     @property
     def name(self) -> str:
@@ -1473,9 +1501,12 @@ class DaystromDMLProvider(MemoryProvider):
             "k_turns": os.environ.get("DAYSTROM_HISTORY_FOLD_K_TURNS"),
             "t_tokens": os.environ.get("DAYSTROM_HISTORY_FOLD_T_TOKENS"),
             "fold_budget_tokens": os.environ.get("DAYSTROM_HISTORY_FOLD_BUDGET_TOKENS"),
+            "kv_reload": os.environ.get("DAYSTROM_HISTORY_FOLD_KV_RELOAD"),
         }
         if env["enabled"] is not None:
             cfg["enabled"] = str(env["enabled"]).strip().lower() in {"1", "true", "yes", "on"}
+        if env["kv_reload"] is not None:
+            cfg["kv_reload"] = str(env["kv_reload"]).strip().lower() in {"1", "true", "yes", "on"}
         for key in ("k_turns", "t_tokens", "fold_budget_tokens"):
             if env[key] is not None:
                 try:
@@ -1483,6 +1514,8 @@ class DaystromDMLProvider(MemoryProvider):
                 except ValueError:
                     pass
         cfg["enabled"] = bool(cfg["enabled"])
+        if not isinstance(cfg["kv_reload"], bool):
+            cfg["kv_reload"] = str(cfg["kv_reload"]).strip().lower() in {"1", "true", "yes", "on"}
         for key in ("k_turns", "t_tokens", "fold_budget_tokens"):
             try:
                 cfg[key] = max(1, int(cfg[key]))
@@ -1507,7 +1540,9 @@ class DaystromDMLProvider(MemoryProvider):
                 max_depth_tokens=cfg["t_tokens"],
                 gist_budget_tokens=cfg["fold_budget_tokens"],
             )
-            folder: Optional[HistoryFolderProtocol] = HistoryFolder(cadence=cadence)
+            folder: Optional[HistoryFolderProtocol] = HistoryFolder(
+                cadence=cadence, kv_connector=self._kv_connector
+            )
             self._history_folder = folder if isinstance(folder, HistoryFolderProtocol) else None
         except Exception as exc:
             logger.debug("Daystrom DML history folder unavailable: %s", exc)
@@ -1615,7 +1650,9 @@ class DaystromDMLProvider(MemoryProvider):
         """Metrics passthrough for health/status surfaces (contract §3):
         provider-side counters plus the engine's cumulative metrics()."""
         with self._lock:
-            counters = dict(self._fold_metrics)
+            counters: Dict[str, Any] = dict(self._fold_metrics)
+            counters["restoration_fallbacks"] = dict(self._fold_fallback_reasons)
+            counters["reload_routes"] = dict(self._reload_routes)
         cfg = self._history_fold_config()
         engine: Dict[str, Any] = {}
         folder = self._get_history_folder() if cfg["enabled"] else None
@@ -1627,7 +1664,7 @@ class DaystromDMLProvider(MemoryProvider):
                 engine = {"metrics_error": exc.__class__.__name__}
         return {
             "enabled": bool(cfg["enabled"]),
-            "policy": {"k_turns": cfg["k_turns"], "t_tokens": cfg["t_tokens"], "fold_budget_tokens": cfg["fold_budget_tokens"]},
+            "policy": {"k_turns": cfg["k_turns"], "t_tokens": cfg["t_tokens"], "fold_budget_tokens": cfg["fold_budget_tokens"], "kv_reload": bool(cfg["kv_reload"])},
             **counters,
             "engine": engine,
         }
@@ -2027,8 +2064,11 @@ class DaystromDMLProvider(MemoryProvider):
                     "'=== Daystrom DML History Folds ===' block) and return the VERBATIM "
                     "raw segment. Use when a gist row's details matter — the fold block is "
                     "a gist; this drill is the only way to recover exact prior content. "
-                    "Fail-closed: an unknown or expired fold id returns an error, never "
-                    "a reconstruction."
+                    "The result carries a mode: 'text' (the verbatim segment) or, where a "
+                    "bound KV checkpoint and live connector exist, 'kv-reload' (a reload "
+                    "directive executed against the connector, with its attested cache "
+                    "route; no text is re-injected). Fail-closed: an unknown or expired "
+                    "fold id returns an error, never a reconstruction."
                 ),
                 "parameters": {
                     "type": "object",
@@ -2083,15 +2123,28 @@ class DaystromDMLProvider(MemoryProvider):
     def _handle_history_restore(self, args: Dict[str, Any]) -> str:
         """Restore drill (contract §2): resolve fold_id via the folder and
         return the VERBATIM segment. FAIL-CLOSED: a miss is an error payload,
-        never a synthesized segment. Counts hits/misses for §3 metrics."""
+        never a synthesized segment. Counts hits/misses for §3 metrics.
+
+        M18 Track C: when ``kv_reload`` is configured and the engine exposes
+        the reload fast lane, the result carries ``mode``: ``"kv-reload"``
+        (the directive payload plus the connector-attested evidence — the
+        route label is the connector's, never asserted by the provider; a
+        ``miss`` route is NOT a reload) or ``"text"`` (the verbatim segment,
+        with ``fallback_reason`` when the fast lane was declined). Any
+        reload-path failure falls back to the verbatim text restore.
+        """
         fold_id = _clean_text(str((args or {}).get("fold_id") or ""), 160)
         if not fold_id:
             return json.dumps({"ok": False, "error": "fold_id is required"})
-        folder = self._get_history_folder() if self._history_fold_config()["enabled"] else None
+        cfg = self._history_fold_config()
+        folder = self._get_history_folder() if cfg["enabled"] else None
         if folder is None:
             with self._lock:
                 self._fold_metrics["restoration_misses"] += 1
             return json.dumps({"ok": False, "error": "history folding unavailable", "fold_id": fold_id})
+        restore_directive = getattr(folder, "restore_directive", None)
+        if cfg["kv_reload"] and callable(restore_directive):
+            return self._handle_history_restore_reload(folder, fold_id)
         try:
             segment = folder.restore(fold_id)
         except Exception as exc:
@@ -2104,19 +2157,149 @@ class DaystromDMLProvider(MemoryProvider):
                 "reason": exc.__class__.__name__,
             })
             return json.dumps({"ok": False, "error": f"no folded segment with id {fold_id!r}", "fold_id": fold_id})
+        return self._restore_text_payload(fold_id, segment, fallback_reason=None)
+
+    def _restore_text_payload(
+        self, fold_id: str, segment: Any, *, fallback_reason: Optional[str]
+    ) -> str:
+        """The text-mode drill payload (metered). ``fallback_reason`` names
+        the declined fast lane when this text serve is a reload fallback."""
         if not isinstance(segment, str) or not segment:
             with self._lock:
                 self._fold_metrics["restoration_misses"] += 1
             return json.dumps({"ok": False, "error": f"empty segment for id {fold_id!r}", "fold_id": fold_id})
         with self._lock:
             self._fold_metrics["restoration_hits"] += 1
+            self._fold_metrics["restoration_text"] += 1
+            if fallback_reason:
+                self._fold_fallback_reasons[fallback_reason] = (
+                    self._fold_fallback_reasons.get(fallback_reason, 0) + 1
+                )
+        event: Dict[str, Any] = {
+            "event": "history_fold.restore",
+            "fold_id": fold_id,
+            "hit": True,
+            "mode": "text",
+            "segment_chars": len(segment),
+        }
+        if fallback_reason:
+            event["fallback_reason"] = fallback_reason
+        self._record_dcn_event(event)
+        payload: Dict[str, Any] = {
+            "ok": True,
+            "fold_id": fold_id,
+            "mode": "text",
+            "verbatim": True,
+            "text": segment,
+        }
+        if fallback_reason:
+            payload["fallback_reason"] = fallback_reason
+        return json.dumps(payload, ensure_ascii=False)
+
+    def _handle_history_restore_reload(self, folder: Any, fold_id: str) -> str:
+        """The M18 Track C drill: engine directive first, connector execution
+        second, verbatim text as the universal fallback at every gap."""
+        try:
+            outcome = folder.restore_directive(fold_id)
+        except Exception as exc:
+            with self._lock:
+                self._fold_metrics["restoration_misses"] += 1
+            self._record_dcn_event({
+                "event": "history_fold.restore",
+                "fold_id": fold_id,
+                "hit": False,
+                "reason": exc.__class__.__name__,
+            })
+            return json.dumps({"ok": False, "error": f"no folded segment with id {fold_id!r}", "fold_id": fold_id})
+        directive = getattr(outcome, "directive", None)
+        if getattr(outcome, "mode", "text") != "kv-reload" or directive is None:
+            return self._restore_text_payload(
+                fold_id,
+                getattr(outcome, "text", None),
+                fallback_reason=getattr(outcome, "fallback_reason", None),
+            )
+        # The caller (this drill, standing in for the gateway) executes the
+        # connector restore. The evidence label is the connector's
+        # attestation — the provider never claims a route the engine/runtime
+        # didn't report, and a miss is not a reload.
+        directive_payload = (
+            directive.to_dict() if hasattr(directive, "to_dict") else dict(directive)
+        )
+        evidence, failure_reason = self._execute_reload(directive_payload)
+        if failure_reason is not None:
+            self._record_dcn_event({
+                "event": "history_fold.restore",
+                "fold_id": fold_id,
+                "hit": True,
+                "mode": "text",
+                "fallback_reason": failure_reason,
+            })
+            try:
+                segment = folder.restore(fold_id)
+            except Exception as exc:
+                with self._lock:
+                    self._fold_metrics["restoration_misses"] += 1
+                return json.dumps(
+                    {"ok": False, "error": f"no folded segment with id {fold_id!r}",
+                     "fold_id": fold_id, "reason": exc.__class__.__name__}
+                )
+            return self._restore_text_payload(fold_id, segment, fallback_reason=failure_reason)
+        route = str(evidence.get("route") or "")
+        with self._lock:
+            self._fold_metrics["restoration_hits"] += 1
+            self._fold_metrics["restoration_reloads"] += 1
+            self._reload_routes[route] = self._reload_routes.get(route, 0) + 1
+        evidence_payload = {
+            "route": route,
+            "gpu_apc_matched_tokens": _safe_nonnegative_int(evidence.get("gpu_apc_matched_tokens")),
+            "cpu_offload_matched_tokens": _safe_nonnegative_int(evidence.get("cpu_offload_matched_tokens")),
+        }
         self._record_dcn_event({
             "event": "history_fold.restore",
             "fold_id": fold_id,
             "hit": True,
-            "segment_chars": len(segment),
+            "mode": "kv-reload",
+            "route": route,
+            "reusable_prefix_tokens": _safe_nonnegative_int(directive_payload.get("reusable_prefix_tokens")),
         })
-        return json.dumps({"ok": True, "fold_id": fold_id, "verbatim": True, "text": segment}, ensure_ascii=False)
+        return json.dumps(
+            {
+                "ok": True,
+                "fold_id": fold_id,
+                "mode": "kv-reload",
+                "verbatim": False,
+                "directive": directive_payload,
+                "evidence": evidence_payload,
+            },
+            ensure_ascii=False,
+        )
+
+    def _execute_reload(self, directive_payload: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[str]]:
+        """Execute the connector restore against the injected session and
+        validate its attestation. Returns ``(evidence, failure_reason)`` —
+        exactly one is meaningful; any failure is a text-fallback reason.
+        Never claims a reload the connector didn't attest: a missing/invalid
+        route, a digest mismatch against the directive, or a ``miss`` route
+        all fail closed."""
+        connector = self._kv_connector
+        if connector is None or not callable(getattr(connector, "restore_checkpoint", None)):
+            return {}, _RELOAD_FALLBACK_CONNECTOR_UNAVAILABLE
+        try:
+            evidence = connector.restore_checkpoint(directive_payload)
+        except Exception as exc:
+            logger.debug("Daystrom DML KV reload execution failed: %s", exc)
+            return {}, _RELOAD_FALLBACK_FAILED
+        if not isinstance(evidence, dict):
+            return {}, _RELOAD_FALLBACK_ATTESTATION_INVALID
+        route = evidence.get("route")
+        if route not in _KV_CACHE_ROUTES:
+            return {}, _RELOAD_FALLBACK_ATTESTATION_INVALID
+        attested_digest = evidence.get("checkpoint_digest")
+        if attested_digest is not None and attested_digest != directive_payload.get("runtime_checkpoint_digest"):
+            return {}, _RELOAD_FALLBACK_ATTESTATION_MISMATCH
+        if route == _KV_ROUTE_MISS:
+            return {}, _RELOAD_FALLBACK_MISS
+        return evidence, None
 
     def _find_cookbook_record(self, record_id: str) -> Optional[Dict[str, Any]]:
         """Read-side drill-down over the portable JSONL store; never mutates."""

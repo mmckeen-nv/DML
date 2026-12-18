@@ -89,6 +89,28 @@ The binding rules, and how the engine enforces each:
      over every block boundary raises — a misconfiguration, never a silent
      decline.
 
+3b. **Restore-by-KV-reload (M18 Track C, opt-in).** When the fold receipt
+   carries a checkpoint binding (Track B's `kv_checkpoint` — a serialized
+   :class:`NativeContextCheckpointBinding`, ``None`` when no connector
+   hoisted the fold's blocks) AND a live connector session is injected,
+   :meth:`HistoryFolder.restore_directive` offers the reload fast lane: a
+   :class:`KvReloadDirective` naming the checkpoint identities (runtime
+   checkpoint digest, durable record digest, and the full identity binding
+   digest — three separate identities, never substituted) plus the text
+   identity of the prefix the caller must extend. The caller (the gateway)
+   executes the connector restore — GPU APC first, then the managed CPU
+   fallback — and re-serves from the restored prefix WITHOUT re-injecting
+   text. The identity chain is fail-closed per the connector contract: the
+   directive is issued only when the binding parses, the checkpoint is
+   unexpired, it covers the fold's complete reusable prefix
+   (``tokens_saved >= source_tokens``), and the binding's model/runtime
+   identity matches the CURRENT serving identity exactly. Any gap — absent,
+   malformed, expired, short, mismatched, or no live connector — falls back
+   to the verbatim text restore (the universal path, unchanged), metered by
+   reason. The engine never attests a cache route; the executed reload's
+   evidence label (``gpu_apc`` / ``cpu_fallback`` / ``gpu_apc_and_cpu`` /
+   ``miss``) comes from the connector, and a ``miss`` is not a reload.
+
 4. **Bounded gists.** A folded segment's gist payload compresses to a
    declared budget: ``min(source_tokens // gist_ratio, gist_budget_tokens)``
    (defaults: 1/8 of source or 512 tokens, whichever smaller). Over-budget
@@ -111,8 +133,9 @@ import hashlib
 import json
 import re
 import threading
+import time
 from dataclasses import dataclass
-from typing import Callable, Dict, Iterable, List, MutableMapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Tuple
 
 from .extractive_compactor import (
     CANONICAL_VERB_FORMS,
@@ -190,6 +213,47 @@ KV_PAD_LINE_RE = re.compile(r"\[DML-FOLD-PAD (?P<fill>[.]*)\]")
 _KV_PAD_MAX_BUMPS = 8
 _KV_PAD_MAX_FILL = 1 << 22
 
+# ---------------------------------------------------------------------------
+# M18 Track C: restore-by-KV-reload (the reload fast lane).
+# ---------------------------------------------------------------------------
+#: Reload directive schema identity (every issued directive declares it).
+KV_RELOAD_DIRECTIVE_SCHEMA = "dml.m18.kv-reload-directive.v1"
+#: Restore outcome modes (the drill tool surface).
+RESTORE_MODE_TEXT = "text"
+RESTORE_MODE_KV_RELOAD = "kv-reload"
+RESTORE_MODES = (RESTORE_MODE_TEXT, RESTORE_MODE_KV_RELOAD)
+#: The connector's cache-route evidence labels (docs/vllm-cooperative-kv-
+#: connector.md). The ENGINE never assigns these — they arrive only as
+#: connector-attested evidence on an executed reload; ``miss`` is not a
+#: reload. Mirrored here so the restore path and its callers share one
+#: vocabulary without importing the vLLM bridge.
+KV_ROUTE_GPU_APC = "gpu_apc"
+KV_ROUTE_CPU_FALLBACK = "cpu_fallback"
+KV_ROUTE_GPU_APC_AND_CPU = "gpu_apc_and_cpu"
+KV_ROUTE_MISS = "miss"
+KV_CACHE_ROUTES = (
+    KV_ROUTE_GPU_APC,
+    KV_ROUTE_CPU_FALLBACK,
+    KV_ROUTE_GPU_APC_AND_CPU,
+    KV_ROUTE_MISS,
+)
+#: Reload-gate fallback reasons (the metered decline taxonomy of the fast
+#: lane; a fallback always serves the verbatim text restore).
+FALLBACK_BINDING_ABSENT = "binding_absent"
+FALLBACK_BINDING_INVALID = "binding_invalid"
+FALLBACK_CHECKPOINT_EXPIRED = "checkpoint_expired"
+FALLBACK_PREFIX_NOT_COVERED = "prefix_not_covered"
+FALLBACK_IDENTITY_MISMATCH = "identity_mismatch"
+FALLBACK_CONNECTOR_UNAVAILABLE = "connector_unavailable"
+RELOAD_FALLBACK_REASONS = (
+    FALLBACK_BINDING_ABSENT,
+    FALLBACK_BINDING_INVALID,
+    FALLBACK_CHECKPOINT_EXPIRED,
+    FALLBACK_PREFIX_NOT_COVERED,
+    FALLBACK_IDENTITY_MISMATCH,
+    FALLBACK_CONNECTOR_UNAVAILABLE,
+)
+
 _FOLD_BLOCK_HEADER = "[DML-FOLD {fold_id} turns {start}-{last} sha256 {sha}]"
 
 _RECEIPT_REQUIRED_KEYS = frozenset(
@@ -247,6 +311,117 @@ def restore_marker(fold_id: str) -> str:
 def find_restore_markers(prompt_text: str) -> List[str]:
     """The fold_ids whose restore markers appear in a prompt, in order."""
     return RESTORE_MARKER_RE.findall(prompt_text or "")
+
+
+_SHA256_PREFIXED_RE = re.compile(r"sha256:[0-9a-f]{64}\Z")
+
+
+@dataclass(frozen=True)
+class KvReloadDirective:
+    """M18 Track C: the reload fast-lane directive for one receipted fold.
+
+    The caller (the gateway) executes the connector restore: a signed
+    ``restore`` request carrying ``runtime_checkpoint_digest`` (the
+    controller checkpoint identity the runtime bound to the exact ordered
+    vLLM block hashes observed at save — the saved block-hash sequence this
+    directive names by digest), then re-serves the new request whose
+    leading blocks MUST reproduce that saved sequence (the connector admits
+    the restore only when it is an exact prefix of the new request) and
+    extends it from ``reusable_prefix_tokens`` forward. The three
+    identities stay separate per the chartered contract: the runtime
+    checkpoint digest, the durable record digest, and the full
+    model/runtime/packet identity binding digest are never substituted for
+    one another. ``prefix_sha256`` is the receipt's source sha — the text
+    identity of the prefix the caller must extend (parity witness for the
+    verbatim fallback path). Payload-free: no prompt text, no block hashes,
+    no keys.
+    """
+
+    fold_id: str
+    checkpoint_id: str
+    runtime_checkpoint_digest: str
+    record_digest: str
+    binding_digest: str
+    model_id: str
+    runtime_id: str
+    reusable_prefix_tokens: int
+    prefix_sha256: str
+    expires_at: float
+    schema_version: str = KV_RELOAD_DIRECTIVE_SCHEMA
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.fold_id, str) or not self.fold_id:
+            raise ValueError("fold_id must be a non-empty string")
+        if not isinstance(self.checkpoint_id, str) or not self.checkpoint_id:
+            raise ValueError("checkpoint_id must be a non-empty string")
+        for name in ("runtime_checkpoint_digest", "record_digest", "binding_digest"):
+            if not _SHA256_PREFIXED_RE.match(str(getattr(self, name))):
+                raise ValueError(f"{name} must be a sha256:-prefixed lowercase hex digest")
+        if not _SHA256_RE.match(str(self.prefix_sha256)):
+            raise ValueError("prefix_sha256 must be a lowercase sha256 hex digest")
+        for name in ("model_id", "runtime_id"):
+            if not isinstance(getattr(self, name), str) or not getattr(self, name):
+                raise ValueError(f"{name} must be a non-empty string")
+        if (
+            type(self.reusable_prefix_tokens) is not int
+            or self.reusable_prefix_tokens < 1
+        ):
+            raise ValueError("reusable_prefix_tokens must be an int >= 1")
+        if not isinstance(self.expires_at, (int, float)) or isinstance(self.expires_at, bool):
+            raise ValueError("expires_at must be numeric")
+        if self.schema_version != KV_RELOAD_DIRECTIVE_SCHEMA:
+            raise ValueError(f"reload directive schema must be {KV_RELOAD_DIRECTIVE_SCHEMA!r}")
+
+    def to_dict(self) -> Dict:
+        return {
+            "schema_version": self.schema_version,
+            "fold_id": self.fold_id,
+            "checkpoint_id": self.checkpoint_id,
+            "runtime_checkpoint_digest": self.runtime_checkpoint_digest,
+            "record_digest": self.record_digest,
+            "binding_digest": self.binding_digest,
+            "model_id": self.model_id,
+            "runtime_id": self.runtime_id,
+            "reusable_prefix_tokens": self.reusable_prefix_tokens,
+            "prefix_sha256": self.prefix_sha256,
+            "expires_at": float(self.expires_at),
+        }
+
+
+@dataclass(frozen=True)
+class RestoreOutcome:
+    """The result of :meth:`HistoryFolder.restore_directive`.
+
+    ``mode == "kv-reload"``: ``directive`` is set and ``text`` is ``None``
+    — the caller executes the connector restore and re-serves from the
+    restored prefix WITHOUT re-injecting text. ``mode == "text"``: the
+    universal path — ``text`` is the fail-closed verbatim segment and
+    ``fallback_reason`` names the metered reason the fast lane was declined
+    (always set on a gated fallback; :meth:`HistoryFolder.restore` remains
+    the mode-free universal entry).
+    """
+
+    mode: str
+    fold_id: str
+    text: Optional[str] = None
+    directive: Optional[KvReloadDirective] = None
+    fallback_reason: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if self.mode not in RESTORE_MODES:
+            raise ValueError(f"restore mode must be one of {RESTORE_MODES!r}")
+        if self.mode == RESTORE_MODE_KV_RELOAD:
+            if not isinstance(self.directive, KvReloadDirective):
+                raise ValueError("kv-reload mode requires a KvReloadDirective")
+            if self.text is not None:
+                raise ValueError("kv-reload mode never carries text")
+        else:
+            if not isinstance(self.text, str):
+                raise ValueError("text mode requires the verbatim segment")
+            if self.directive is not None:
+                raise ValueError("text mode never carries a directive")
+        if self.fallback_reason is not None and self.fallback_reason not in RELOAD_FALLBACK_REASONS:
+            raise ValueError(f"fallback_reason must be one of {RELOAD_FALLBACK_REASONS!r}")
 
 
 @dataclass(frozen=True)
@@ -515,9 +690,11 @@ class _SessionState:
             "escalations": 0,
             "tokens_folded_away": 0,
             "restoration_hits": 0,
+            "restoration_reload_directives": 0,
         }
         self.gist_tiers = {tier: 0 for tier in GIST_TIERS}
         self.decline_reasons = {reason: 0 for reason in DECLINE_REASONS}
+        self.restore_fallbacks = {reason: 0 for reason in RELOAD_FALLBACK_REASONS}
 
 
 class HistoryFolder:
@@ -528,6 +705,14 @@ class HistoryFolder:
     metered on the fold's receipt. ``archive`` is the verbatim-segment store
     (the lattice-landing seam; an in-memory dict by default). ``ledger``
     defaults to a fresh :class:`FoldLedger`.
+
+    M18 Track C: ``kv_connector`` is the optional live connector session
+    (structural: any object with ``serving_identity() -> Mapping`` carrying
+    the CURRENT serving ``model_id`` / ``runtime_id`` / ``runtime_version``).
+    ``None`` — the default — disables the reload fast lane entirely:
+    :meth:`restore_directive` serves the universal text path metered as
+    ``connector_unavailable``. ``clock`` is injectable for checkpoint-expiry
+    tests.
     """
 
     def __init__(
@@ -539,6 +724,8 @@ class HistoryFolder:
         escalator: Optional[Callable[[str, int], str]] = None,
         token_counter: Callable[[str], int] = default_token_counter,
         max_turn_gist_words: int = 128,
+        kv_connector: Optional[Any] = None,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self._cadence = cadence or CadencePolicy()
         self._ledger = ledger if ledger is not None else FoldLedger()
@@ -546,6 +733,8 @@ class HistoryFolder:
         self._escalator = escalator
         self._token_counter = token_counter
         self._max_turn_gist_words = max(1, int(max_turn_gist_words))
+        self._kv_connector = kv_connector
+        self._clock = clock
         self._sessions: Dict[str, _SessionState] = {}
         self._lock = threading.RLock()
 
@@ -988,21 +1177,120 @@ class HistoryFolder:
 
         Fail-closed: a missing receipt, a missing archive entry, or a source
         sha mismatch raises :class:`FoldRestoreError` — a drill never serves
-        un-receipted or unverifiable content.
+        un-receipted or unverifiable content. The universal path: unchanged
+        by the M18 reload fast lane.
+        """
+        with self._lock:
+            receipt = self._ledger.get(fold_id)
+            if receipt is None:
+                raise FoldRestoreError(f"no fold receipt for {fold_id!r}")
+            return self._restore_text_locked(fold_id, receipt)
+
+    def _restore_text_locked(self, fold_id: str, receipt: Dict) -> str:
+        """The fail-closed verbatim segment (caller holds ``self._lock``)."""
+        session = self._sessions.get(receipt["session_id"])
+        archived = self._archive.get(fold_id)
+        if archived is None:
+            raise FoldRestoreError(f"no archived segment for {fold_id!r}")
+        if _sha256_text(archived) != receipt["source_sha256"]:
+            raise FoldRestoreError(f"archived segment sha mismatch for {fold_id!r}")
+        if session is not None:
+            session.metrics["restoration_hits"] += 1
+        return archived
+
+    def restore_directive(self, fold_id: str) -> RestoreOutcome:
+        """M18 Track C: restore with the KV-reload fast lane.
+
+        Same fail-closed receipt gate as :meth:`restore` (a missing receipt
+        raises :class:`FoldRestoreError`). When the receipt carries a
+        checkpoint binding (``kv_checkpoint`` — Track B's serialized
+        :class:`NativeContextCheckpointBinding`) AND a live connector
+        session is injected AND the identity chain verifies (binding parses;
+        checkpoint unexpired; ``tokens_saved`` covers the fold's complete
+        reusable prefix — the segment's receipted ``source_tokens``; the
+        binding's model/runtime identity matches the CURRENT serving
+        identity exactly), returns a ``kv-reload`` outcome carrying the
+        :class:`KvReloadDirective`. The engine does NOT execute the
+        connector restore and NEVER attests a cache route — the caller does
+        both, and a ``miss`` route is not a reload.
+
+        Every gap falls back to the verbatim text restore (the universal
+        path, unchanged), metered by reason on the session's
+        ``restore_fallbacks``.
         """
         with self._lock:
             receipt = self._ledger.get(fold_id)
             if receipt is None:
                 raise FoldRestoreError(f"no fold receipt for {fold_id!r}")
             session = self._sessions.get(receipt["session_id"])
-            archived = self._archive.get(fold_id)
-            if archived is None:
-                raise FoldRestoreError(f"no archived segment for {fold_id!r}")
-            if _sha256_text(archived) != receipt["source_sha256"]:
-                raise FoldRestoreError(f"archived segment sha mismatch for {fold_id!r}")
+            reason, binding = self._reload_gate(receipt)
+            if reason is not None or binding is None:
+                fallback = reason or FALLBACK_BINDING_INVALID
+                if session is not None:
+                    session.restore_fallbacks[fallback] += 1
+                return RestoreOutcome(
+                    mode=RESTORE_MODE_TEXT,
+                    fold_id=fold_id,
+                    text=self._restore_text_locked(fold_id, receipt),
+                    fallback_reason=fallback,
+                )
+            record = binding.record
+            directive = KvReloadDirective(
+                fold_id=fold_id,
+                checkpoint_id=record.checkpoint_id,
+                runtime_checkpoint_digest=binding.runtime_checkpoint_digest,
+                record_digest=record.record_digest,
+                binding_digest=record.identity.binding_digest,
+                model_id=record.identity.model_id,
+                runtime_id=record.identity.runtime_id,
+                reusable_prefix_tokens=record.tokens_saved,
+                prefix_sha256=receipt["source_sha256"],
+                expires_at=float(record.expires_at),
+            )
             if session is not None:
-                session.metrics["restoration_hits"] += 1
-            return archived
+                session.metrics["restoration_reload_directives"] += 1
+            return RestoreOutcome(
+                mode=RESTORE_MODE_KV_RELOAD, fold_id=fold_id, directive=directive
+            )
+
+    def _reload_gate(self, receipt: Dict) -> Tuple[Optional[str], Optional[Any]]:
+        """The fail-closed reload gate: ``(fallback_reason, binding)``.
+
+        Exactly one element is non-``None``. The order is declared: an
+        absent binding is not a connector problem; a dead connector never
+        reaches binding parsing; a binding that fails the integrity parse,
+        has expired, covers less than the complete reusable prefix, or was
+        hoisted under a different model/runtime than the CURRENT serving
+        identity never issues a directive.
+        """
+        raw = receipt.get("kv_checkpoint")
+        if raw is None:
+            return FALLBACK_BINDING_ABSENT, None
+        connector = self._kv_connector
+        if connector is None:
+            return FALLBACK_CONNECTOR_UNAVAILABLE, None
+        from .context.native_transition import NativeContextCheckpointBinding
+
+        try:
+            binding = NativeContextCheckpointBinding.from_dict(raw)
+        except Exception:
+            return FALLBACK_BINDING_INVALID, None
+        record = binding.record
+        if record.expires_at <= float(self._clock()):
+            return FALLBACK_CHECKPOINT_EXPIRED, None
+        if record.tokens_saved < int(receipt["source_tokens"]):
+            return FALLBACK_PREFIX_NOT_COVERED, None
+        identity = record.identity
+        try:
+            serving = connector.serving_identity()
+        except Exception:
+            return FALLBACK_CONNECTOR_UNAVAILABLE, None
+        if not isinstance(serving, Mapping) or any(
+            serving.get(key) != getattr(identity, key)
+            for key in ("model_id", "runtime_id", "runtime_version")
+        ):
+            return FALLBACK_IDENTITY_MISMATCH, None
+        return None, binding
 
     # ------------------------------------------------------------------
     # metrics surface (the health-endpoint dict)
@@ -1015,7 +1303,10 @@ class HistoryFolder:
         ``decline_reasons`` — only ``receipt_failure`` / ``archive_failure``
         can increment; the retired v3 decline reasons stay as zero-valued
         aliases for one version so the swarm's reasons.json parser doesn't
-        break.
+        break. M18 Track C: per-session counters also carry
+        ``restoration_reload_directives`` (issued reload fast-lane
+        directives) and ``restore_fallbacks`` (text-path restores by
+        fast-lane decline reason).
         """
         with self._lock:
             sessions: Dict[str, Dict] = {}
@@ -1028,13 +1319,16 @@ class HistoryFolder:
                 "escalations": 0,
                 "tokens_folded_away": 0,
                 "restoration_hits": 0,
+                "restoration_reload_directives": 0,
             }
             tier_totals = {tier: 0 for tier in GIST_TIERS}
             reason_totals = {reason: 0 for reason in DECLINE_REASONS}
+            fallback_totals = {reason: 0 for reason in RELOAD_FALLBACK_REASONS}
             for session_id, session in self._sessions.items():
-                counters = dict(session.metrics)
+                counters: Dict[str, Any] = dict(session.metrics)
                 counters["gist_tiers"] = dict(session.gist_tiers)
                 counters["decline_reasons"] = dict(session.decline_reasons)
+                counters["restore_fallbacks"] = dict(session.restore_fallbacks)
                 counters["gist_blocks"] = len(session.folds)
                 counters["verbatim_tail_turns"] = len(session.turns) - session.fold_boundary
                 sessions[session_id] = counters
@@ -1044,9 +1338,12 @@ class HistoryFolder:
                     tier_totals[tier] += session.gist_tiers[tier]
                 for reason in reason_totals:
                     reason_totals[reason] += session.decline_reasons[reason]
+                for reason in fallback_totals:
+                    fallback_totals[reason] += session.restore_fallbacks[reason]
             totals: Dict[str, object] = dict(flat_totals)
             totals["gist_tiers"] = tier_totals
             totals["decline_reasons"] = reason_totals
+            totals["restore_fallbacks"] = fallback_totals
             return {
                 "schema_version": FOLD_METRICS_SCHEMA,
                 "cadence": {
