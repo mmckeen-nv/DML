@@ -1,0 +1,205 @@
+{
+ "schema_version": "dml.m18.freeze-on-fold-artifact.v1",
+ "generated": "2026-12-17",
+ "track": "M18 Track B \u2014 freeze-and-hoist on fold",
+ "offline": true,
+ "note": "Offline against the stubbed bridge (real DaystromKVPolicy over a tmp-file secret; injectable engine observer). No live-engine claims: the swarm engines run 16-token blocks and are NOT the 0.20.x slice target (charter amendment 1).",
+ "scenario": {
+  "kv_block_tokens": 64,
+  "kv_head_tokens": 128,
+  "token_counter": "byte-exact (1 token = 1 utf-8 byte)",
+  "fold": "two 64-byte turns, K=2, protected tail 1 -> fold 1 covers turn 0"
+ },
+ "fold_receipt": {
+  "schema_version": "dml.m17.history-fold-receipt.v1",
+  "fold_id": "swarm-agent-3:fold-0001",
+  "session_id": "swarm-agent-3",
+  "fold_seq": 1,
+  "source_turn_range": [
+   0,
+   0
+  ],
+  "source_sha256": "572932a127d3b9e497dce74865a2204158a53ec08f71d79ab83b5972fd671255",
+  "gist_sha256": "572932a127d3b9e497dce74865a2204158a53ec08f71d79ab83b5972fd671255",
+  "cadence_reason": "turn_interval",
+  "compactor": "extractive",
+  "gist_tier": "compressed",
+  "escalations": 0,
+  "source_tokens": 64,
+  "gist_tokens": 64,
+  "tokens_folded_away": 0,
+  "usage_source": "deterministic-extractive",
+  "kv_block_tokens": 64,
+  "kv_pad_tokens": 16,
+  "kv_pad_sha256": "3720f5a92eb0329780dc845528eefe6463ff62e4dc90384f3031d1ed8285b50d",
+  "kv_checkpoint": {
+   "record": {
+    "checkpoint_id": "fold-7a1dc015bac90db27750f7184a5091f431a13a470db4de3f",
+    "checkpoint_name": "dcm-fold-40d5a1bcb2f859ac8bf6155eee1cc1c5.bin",
+    "identity": {
+     "scope": {
+      "tenant_id": "openclaw",
+      "client_id": null,
+      "session_id": "swarm-agent-3",
+      "instance_id": null,
+      "thread_id": null,
+      "project_id": null,
+      "relationship_id": null
+     },
+     "model_id": "glm-4.6-test",
+     "model_digest": "sha256:9372c470eeadd5ecd9c3c74c2b3cb633f8e2f2fad799250a0f70d652b6b825e4",
+     "tokenizer_digest": "sha256:5f97e3774c51edd1d63706c2ec3826c564a067794770cdab0f8c4797971cacf9",
+     "positional_config_digest": "sha256:f013c3393a9f9e114b1176012e7172c4f4f5a89769e7b218c9ed2c90bae96ebf",
+     "immutable_prefix_digest": "sha256:12ae32cb1ec02d01eda3581b127c1fee3b0dc53572ed6baf239721a03d82e126",
+     "packet_digest": "sha256:572932a127d3b9e497dce74865a2204158a53ec08f71d79ab83b5972fd671255",
+     "manifest_digest": "sha256:dfadb18cf91715312d60846d0a9feca0ab071ad5fa8411926b3ff011f86573ed",
+     "runtime_id": "vllm-stub",
+     "runtime_version": "0.20.0",
+     "adapter_id": "daystrom-vllm-connector",
+     "identity_version": "daystrom-execution-checkpoint-identity-v2",
+     "runtime_endpoint_digest": "sha256:b6bf7bc8d96f3ea9d132c83b3da8e7760e420138485657372db4d6a981d3fd9e",
+     "binding_digest": "sha256:e4dfe625df7b4c5eaa3f5aea8b4d65a190298dd4753b22a4c935825f0a9a2dbf"
+    },
+    "tokens_saved": 64,
+    "bytes_saved": 64,
+    "created_at": 1000000.0,
+    "expires_at": 1000900.0,
+    "record_version": "daystrom-execution-checkpoint-record-v1",
+    "record_digest": "sha256:12fd30d7e7e35e95b0d4af08c7907108dd54440c2ac29d7f39c3db8d7ff98158"
+   },
+   "runtime_checkpoint_digest": "sha256:7a1dc015bac90db27750f7184a5091f431a13a470db4de3f733ccb4c0bd25019",
+   "binding_version": "daystrom-native-context-checkpoint-binding-v1",
+   "binding_digest": "3679992d58dd4c9e8e978287906c07dde8c6e324ec81f77532b27ff990dfb287"
+  },
+  "prev_receipt_sha256": null,
+  "receipt_sha256": "8a103d342ba01db7906eb7f44fbc03d9fe9ddb65dda0d9d7f6aaffa293d7860d"
+ },
+ "kv_checkpoint_binding": {
+  "record": {
+   "checkpoint_id": "fold-7a1dc015bac90db27750f7184a5091f431a13a470db4de3f",
+   "checkpoint_name": "dcm-fold-40d5a1bcb2f859ac8bf6155eee1cc1c5.bin",
+   "identity": {
+    "scope": {
+     "tenant_id": "openclaw",
+     "client_id": null,
+     "session_id": "swarm-agent-3",
+     "instance_id": null,
+     "thread_id": null,
+     "project_id": null,
+     "relationship_id": null
+    },
+    "model_id": "glm-4.6-test",
+    "model_digest": "sha256:9372c470eeadd5ecd9c3c74c2b3cb633f8e2f2fad799250a0f70d652b6b825e4",
+    "tokenizer_digest": "sha256:5f97e3774c51edd1d63706c2ec3826c564a067794770cdab0f8c4797971cacf9",
+    "positional_config_digest": "sha256:f013c3393a9f9e114b1176012e7172c4f4f5a89769e7b218c9ed2c90bae96ebf",
+    "immutable_prefix_digest": "sha256:12ae32cb1ec02d01eda3581b127c1fee3b0dc53572ed6baf239721a03d82e126",
+    "packet_digest": "sha256:572932a127d3b9e497dce74865a2204158a53ec08f71d79ab83b5972fd671255",
+    "manifest_digest": "sha256:dfadb18cf91715312d60846d0a9feca0ab071ad5fa8411926b3ff011f86573ed",
+    "runtime_id": "vllm-stub",
+    "runtime_version": "0.20.0",
+    "adapter_id": "daystrom-vllm-connector",
+    "identity_version": "daystrom-execution-checkpoint-identity-v2",
+    "runtime_endpoint_digest": "sha256:b6bf7bc8d96f3ea9d132c83b3da8e7760e420138485657372db4d6a981d3fd9e",
+    "binding_digest": "sha256:e4dfe625df7b4c5eaa3f5aea8b4d65a190298dd4753b22a4c935825f0a9a2dbf"
+   },
+   "tokens_saved": 64,
+   "bytes_saved": 64,
+   "created_at": 1000000.0,
+   "expires_at": 1000900.0,
+   "record_version": "daystrom-execution-checkpoint-record-v1",
+   "record_digest": "sha256:12fd30d7e7e35e95b0d4af08c7907108dd54440c2ac29d7f39c3db8d7ff98158"
+  },
+  "runtime_checkpoint_digest": "sha256:7a1dc015bac90db27750f7184a5091f431a13a470db4de3f733ccb4c0bd25019",
+  "binding_version": "daystrom-native-context-checkpoint-binding-v1",
+  "binding_digest": "3679992d58dd4c9e8e978287906c07dde8c6e324ec81f77532b27ff990dfb287"
+ },
+ "identities": {
+  "runtime_checkpoint_digest": "sha256:7a1dc015bac90db27750f7184a5091f431a13a470db4de3f733ccb4c0bd25019",
+  "durable_record_digest": "sha256:12fd30d7e7e35e95b0d4af08c7907108dd54440c2ac29d7f39c3db8d7ff98158",
+  "identity_binding_digest": "sha256:e4dfe625df7b4c5eaa3f5aea8b4d65a190298dd4753b22a4c935825f0a9a2dbf"
+ },
+ "block_evidence": {
+  "block_count": 1,
+  "block_hashes_hex": [
+   "572932a127d3b9e497dce74865a2204158a53ec08f71d79ab83b5972fd671255"
+  ],
+  "manifest_digest_equals_block_hash_digest": true,
+  "tokens_saved": 64
+ },
+ "envelope_shape": {
+  "keys": [
+   "authorization",
+   "checkpoint_digest",
+   "expires_at",
+   "nonce",
+   "operation",
+   "schema_version"
+  ],
+  "schema_version": "daystrom-vllm-kv-v1",
+  "operation": "save",
+  "ttl_seconds": 900.0,
+  "ttl_capped_at_session_max": true
+ },
+ "purge_lifecycle": {
+  "shared_prefix_first_purge": {
+   "fold_id": "swarm-agent-3:fold-0001",
+   "purged": true,
+   "reason_code": "purge_complete",
+   "kv_purged_blocks": 0,
+   "kv_purged_bytes": 0,
+   "kv_shared_blocks": 1
+  },
+  "final_owner_purge": {
+   "fold_id": "session-b:fold-0001",
+   "purged": true,
+   "reason_code": "purge_complete",
+   "kv_purged_blocks": 1,
+   "kv_purged_bytes": 0,
+   "kv_shared_blocks": 0
+  },
+  "policy_records_remaining": 0
+ },
+ "metrics_after_run": {
+  "turns_ingested": 4,
+  "folds_applied": 2,
+  "folds_declined": 0,
+  "folds_skipped_protected": 0,
+  "folds_deferred_kv_blocks": 0,
+  "escalations": 0,
+  "tokens_folded_away": 0,
+  "restoration_hits": 0,
+  "restoration_reload_directives": 0,
+  "folds_kv_frozen": 2,
+  "fold_freeze_failed": 0,
+  "fold_freeze_block_mismatch": 0,
+  "folds_purged": 2,
+  "fold_purge_deferred": 0,
+  "gist_tiers": {
+   "canonical": 0,
+   "compressed": 2,
+   "truncated": 0
+  },
+  "decline_reasons": {
+   "receipt_failure": 0,
+   "archive_failure": 0,
+   "unbounded canonical sentence": 0,
+   "oversized turn without extractable gist": 0,
+   "no canonical fact": 0
+  },
+  "restore_fallbacks": {
+   "binding_absent": 0,
+   "binding_invalid": 0,
+   "checkpoint_expired": 0,
+   "prefix_not_covered": 0,
+   "identity_mismatch": 0,
+   "connector_unavailable": 0
+  }
+ },
+ "tests": {
+  "track_b": "dml_core/tests/test_m18_freeze_on_fold.py",
+  "track_b_count": 24,
+  "bridge_suites": 90,
+  "m17_engine": 24,
+  "m18_track_a": 15
+ }
+}

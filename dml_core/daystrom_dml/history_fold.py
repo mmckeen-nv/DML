@@ -111,6 +111,28 @@ The binding rules, and how the engine enforces each:
    evidence label (``gpu_apc`` / ``cpu_fallback`` / ``gpu_apc_and_cpu`` /
    ``miss``) comes from the connector, and a ``miss`` is not a reload.
 
+3c. **Freeze-and-hoist on fold (M18 Track B, opt-in).** When KV alignment
+   is on AND a connector session is present (``kv_freeze_hook``), the folded
+   segment's KV blocks checkpoint via the gateway-facing
+   :class:`KvFreezeHook` seam instead of being evicted: the fold computes the
+   aligned segment's expected block hashes (chained from a declared seed over
+   the exact emitted substring), the hook compares them against the
+   connector's observed blocks, and on an exact match the receipt records
+   the checkpoint binding (``kv_checkpoint`` — a serialized
+   :class:`NativeContextCheckpointBinding`: runtime checkpoint digest,
+   durable record digest, and model/runtime/packet identity binding
+   kept separate per the native-transition contract). A mismatch fails
+   CLOSED: no binding, the fold proceeds text-only, metered as
+   ``fold_freeze_block_mismatch``. A fold without a connector stays
+   text-only (``kv_checkpoint=None``, declared; never a failure).
+   The freeze never blocks a fold: hook errors and authorization failures
+   degrade to the text path (metered ``fold_freeze_failed``). Purge shares
+   one lifecycle across the archive and the checkpoint:
+   :meth:`HistoryFolder.purge_fold` drops the archived verbatim segment only
+   when the bound checkpoint's signed selective purge completes (or no
+   binding exists), and the connector's purge partitions shared prefix
+   blocks — blocks another session's checkpoint still owns are never purged.
+
 4. **Bounded gists.** A folded segment's gist payload compresses to a
    declared budget: ``min(source_tokens // gist_ratio, gist_budget_tokens)``
    (defaults: 1/8 of source or 512 tokens, whichever smaller). Over-budget
@@ -137,6 +159,12 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Tuple
 
+from .context.vllm_bridge.freeze import (
+    FREEZE_BLOCK_MISMATCH,
+    FoldFreezeRequest,
+    KvFreezeHook,
+    default_kv_block_hasher,
+)
 from .extractive_compactor import (
     CANONICAL_VERB_FORMS,
     COMPACTOR_EXTRACTIVE,
@@ -557,6 +585,19 @@ class FoldLedger:
             raise ValueError("kv_pad_sha256 is recorded iff padding was applied")
         if kv_block_tokens is None and pad_tokens != 0:
             raise ValueError("padding requires kv_block_tokens alignment")
+        # M18 Track B checkpoint binding (additive-optional): when present it
+        # must parse as an integrity-checked NativeContextCheckpointBinding
+        # and alignment must be on (a freeze requires aligned geometry).
+        kv_checkpoint = receipt.get("kv_checkpoint")
+        if kv_checkpoint is not None:
+            if kv_block_tokens is None:
+                raise ValueError("kv_checkpoint requires kv_block_tokens alignment")
+            from .context.native_transition import NativeContextCheckpointBinding
+
+            try:
+                NativeContextCheckpointBinding.from_dict(kv_checkpoint)
+            except Exception as exc:
+                raise ValueError("kv_checkpoint binding is malformed") from exc
         turn_range = receipt["source_turn_range"]
         if (
             not isinstance(turn_range, (list, tuple))
@@ -691,6 +732,11 @@ class _SessionState:
             "tokens_folded_away": 0,
             "restoration_hits": 0,
             "restoration_reload_directives": 0,
+            "folds_kv_frozen": 0,
+            "fold_freeze_failed": 0,
+            "fold_freeze_block_mismatch": 0,
+            "folds_purged": 0,
+            "fold_purge_deferred": 0,
         }
         self.gist_tiers = {tier: 0 for tier in GIST_TIERS}
         self.decline_reasons = {reason: 0 for reason in DECLINE_REASONS}
@@ -713,6 +759,16 @@ class HistoryFolder:
     :meth:`restore_directive` serves the universal text path metered as
     ``connector_unavailable``. ``clock`` is injectable for checkpoint-expiry
     tests.
+
+    M18 Track B: ``kv_freeze_hook`` is the optional gateway-facing freeze
+    seam (:class:`KvFreezeHook`; the gateway/connector implements it with an
+    authorized session — the engine never sees credentials). With KV
+    alignment on, each applied fold offers its aligned segment to the hook;
+    a bound freeze records ``kv_checkpoint`` on the receipt, and any
+    failure degrades to the text path (the fold still applies).
+    ``kv_block_hasher``/``kv_block_seed`` are the declared offline
+    block-hash arithmetic (a live integration attests the engine's native
+    hasher — Track D).
     """
 
     def __init__(
@@ -726,6 +782,9 @@ class HistoryFolder:
         max_turn_gist_words: int = 128,
         kv_connector: Optional[Any] = None,
         clock: Callable[[], float] = time.time,
+        kv_freeze_hook: Optional[KvFreezeHook] = None,
+        kv_block_hasher: Callable[[bytes, str], bytes] = default_kv_block_hasher,
+        kv_block_seed: bytes = b"",
     ) -> None:
         self._cadence = cadence or CadencePolicy()
         self._ledger = ledger if ledger is not None else FoldLedger()
@@ -735,6 +794,11 @@ class HistoryFolder:
         self._max_turn_gist_words = max(1, int(max_turn_gist_words))
         self._kv_connector = kv_connector
         self._clock = clock
+        self._kv_freeze_hook = kv_freeze_hook
+        self._kv_block_hasher = kv_block_hasher
+        if not isinstance(kv_block_seed, (bytes, bytearray)):
+            raise TypeError("kv_block_seed must be bytes")
+        self._kv_block_seed = bytes(kv_block_seed)
         self._sessions: Dict[str, _SessionState] = {}
         self._lock = threading.RLock()
 
@@ -948,33 +1012,42 @@ class HistoryFolder:
             kv_pad_tokens=pad_tokens,
             kv_pad_sha256=pad_sha,
         )
+        receipt_draft = {
+            "schema_version": FOLD_RECEIPT_SCHEMA,
+            "fold_id": fold_id,
+            "session_id": session_id,
+            "fold_seq": fold_seq,
+            "source_turn_range": [start, end - 1],
+            "source_sha256": fold.source_sha256,
+            "gist_sha256": fold.gist_sha256,
+            "cadence_reason": reason,
+            "compactor": compactor,
+            "gist_tier": gist_tier,
+            "escalations": escalations,
+            "source_tokens": source_tokens,
+            "gist_tokens": gist_tokens,
+            "tokens_folded_away": source_tokens - gist_tokens,
+            "usage_source": (
+                USAGE_SOURCE_DETERMINISTIC_EXTRACTIVE
+                if compactor == COMPACTOR_EXTRACTIVE
+                else USAGE_SOURCE_CONSUMER_ESCALATION
+            ),
+            "kv_block_tokens": self._cadence.kv_block_tokens,
+            "kv_pad_tokens": pad_tokens,
+            "kv_pad_sha256": pad_sha,
+        }
+        # M18 Track B: freeze-and-hoist. The aligned segment's KV blocks
+        # checkpoint via the seam BEFORE the receipt lands, so the receipt
+        # records the binding (or its declared absence). A freeze failure
+        # NEVER declines the fold — text is the universal fallback; the
+        # connector record, if one was created before a receipt failure,
+        # TTLs out unreferenced. Block-span solver misconfiguration raises
+        # (Track A discipline: never a silent decline).
+        receipt_draft["kv_checkpoint"] = self._freeze_on_fold(
+            session_id, session, fold, receipt_draft
+        )
         try:
-            receipt = self._ledger.append(
-                {
-                    "schema_version": FOLD_RECEIPT_SCHEMA,
-                    "fold_id": fold_id,
-                    "session_id": session_id,
-                    "fold_seq": fold_seq,
-                    "source_turn_range": [start, end - 1],
-                    "source_sha256": fold.source_sha256,
-                    "gist_sha256": fold.gist_sha256,
-                    "cadence_reason": reason,
-                    "compactor": compactor,
-                    "gist_tier": gist_tier,
-                    "escalations": escalations,
-                    "source_tokens": source_tokens,
-                    "gist_tokens": gist_tokens,
-                    "tokens_folded_away": source_tokens - gist_tokens,
-                    "usage_source": (
-                        USAGE_SOURCE_DETERMINISTIC_EXTRACTIVE
-                        if compactor == COMPACTOR_EXTRACTIVE
-                        else USAGE_SOURCE_CONSUMER_ESCALATION
-                    ),
-                    "kv_block_tokens": self._cadence.kv_block_tokens,
-                    "kv_pad_tokens": pad_tokens,
-                    "kv_pad_sha256": pad_sha,
-                }
-            )
+            receipt = self._ledger.append(receipt_draft)
         except Exception:
             # Amendment 1: a decline now means the receipt/archive failed,
             # never the prose shape. No receipt is durable -> no state
@@ -1004,6 +1077,213 @@ class HistoryFolder:
         session.metrics["tokens_folded_away"] += source_tokens - gist_tokens
         session.gist_tiers[gist_tier] += 1
         return receipt
+
+    # ------------------------------------------------------------------
+    # M18 Track B: freeze-and-hoist on fold (the KV checkpoint seam)
+    # ------------------------------------------------------------------
+    def _freeze_on_fold(
+        self,
+        session_id: str,
+        session: _SessionState,
+        fold: Fold,
+        receipt_draft: Dict,
+    ) -> Optional[Dict]:
+        """Offer the fold's aligned segment to the freeze seam; the receipt
+        binding dict on success, else ``None`` (declared text-only fold).
+
+        Never raises and never declines the fold: no alignment, no
+        connector session, hook errors, authorization failures, and
+        block-mismatch all degrade to the text path; the failure modes are
+        metered (``fold_freeze_failed`` / ``fold_freeze_block_mismatch``).
+        """
+        if self._cadence.kv_block_tokens is None or self._kv_freeze_hook is None:
+            return None
+        request = self._build_freeze_request(session_id, session, fold, receipt_draft)
+        if request is None:
+            session.metrics["fold_freeze_failed"] += 1
+            return None
+        try:
+            outcome = self._kv_freeze_hook.freeze(request)
+        except Exception:
+            session.metrics["fold_freeze_failed"] += 1
+            return None
+        binding = getattr(outcome, "binding", None)
+        reason = getattr(outcome, "reason_code", "")
+        if binding is None:
+            session.metrics["fold_freeze_failed"] += 1
+            if reason == FREEZE_BLOCK_MISMATCH:
+                session.metrics["fold_freeze_block_mismatch"] += 1
+            return None
+        # Fail closed against a confused hook: the returned binding must name
+        # EXACTLY the aligned segment this fold replaced — the block sequence
+        # by digest and the aligned token count.
+        from .context.native_transition import NativeContextCheckpointBinding
+        from .context.vllm_bridge.policy import compute_block_hash_digest
+
+        if not isinstance(binding, NativeContextCheckpointBinding):
+            session.metrics["fold_freeze_failed"] += 1
+            session.metrics["fold_freeze_block_mismatch"] += 1
+            return None
+        try:
+            record = binding.record
+            identity = record.identity
+            bound = (
+                identity.manifest_digest
+                == compute_block_hash_digest(request.expected_block_hashes)
+                and record.tokens_saved == request.segment_tokens
+                and identity.packet_digest == "sha256:" + fold.source_sha256
+            )
+        except Exception:
+            bound = False
+        if not bound:
+            session.metrics["fold_freeze_failed"] += 1
+            session.metrics["fold_freeze_block_mismatch"] += 1
+            return None
+        session.metrics["folds_kv_frozen"] += 1
+        return binding.to_dict()
+
+    def _aligned_segment_text(self, session: _SessionState, start: int, end: int) -> str:
+        """The exact emitted substring the fold replaces (Track A geometry:
+        the leading ``"\\n"`` separator belongs to the segment when a gist
+        prefix exists — the pad ends the prefix exactly on a boundary).
+        """
+        text = "\n" if session.folds else ""
+        for index in range(start, end):
+            rendered = session.turns[index].render()
+            text = text + rendered if index == start else text + "\n" + rendered
+        return text
+
+    def _block_spans(self, text: str, block: int) -> List[Tuple[int, int]]:
+        """Character offsets partitioning ``text`` into whole KV blocks.
+
+        Boundaries are solved with the injected token counter (the declared
+        monotone near-unit-step contract, same as the pad solver); a counter
+        that steps over a boundary raises — a misconfiguration, never a
+        silent decline.
+        """
+        total = self._token_counter(text)
+        if total % block != 0:
+            raise ValueError("aligned segment is not a whole number of KV blocks")
+        spans: List[Tuple[int, int]] = []
+        previous = 0
+        for index in range(1, total // block + 1):
+            target = index * block
+            lo, hi = previous + 1, len(text)
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if self._token_counter(text[:mid]) >= target:
+                    hi = mid
+                else:
+                    lo = mid + 1
+            if self._token_counter(text[:lo]) != target:
+                raise ValueError(
+                    "kv block boundary solver did not converge: the token counter "
+                    "must be monotone with near-unit steps"
+                )
+            spans.append((previous, lo))
+            previous = lo
+        return spans
+
+    def _build_freeze_request(
+        self,
+        session_id: str,
+        session: _SessionState,
+        fold: Fold,
+        receipt_draft: Dict,
+    ) -> Optional[FoldFreezeRequest]:
+        """The seam request: the aligned segment's spans and expected hashes."""
+        block = self._cadence.kv_block_tokens
+        assert block is not None  # the caller only freezes when aligned
+        segment_text = self._aligned_segment_text(session, fold.start, fold.end)
+        segment_tokens = self._token_counter(segment_text)
+        if segment_tokens < fold.source_tokens or segment_tokens % block != 0:
+            # The checkpoint must cover the fold's complete reusable prefix;
+            # a counter where the separator shrinks the span is undeclared.
+            return None
+        spans = self._block_spans(segment_text, block)
+        hashes = []
+        parent = self._kv_block_seed
+        for start, end in spans:
+            parent = self._kv_block_hasher(parent, segment_text[start:end])
+            hashes.append(parent)
+        gist_prefix = "\n".join(prior.block_text for prior in session.folds)
+        return FoldFreezeRequest(
+            fold_id=fold.fold_id,
+            session_id=session_id,
+            receipt=receipt_draft,
+            kv_block_tokens=block,
+            segment_text=segment_text,
+            block_spans=tuple(spans),
+            expected_block_hashes=tuple(hashes),
+            parent_block_seed=self._kv_block_seed,
+            segment_tokens=segment_tokens,
+            gist_prefix_text=gist_prefix,
+        )
+
+    def purge_fold(self, fold_id: str) -> Dict:
+        """M18 Track B: purge a fold's archived segment AND its KV checkpoint.
+
+        One lifecycle: the archive entry drops only when there is no binding
+        (text-only fold) or the seam's signed selective purge completes (or
+        the checkpoint record is already logically gone). A bound fold whose
+        purge cannot complete — no connector session, hook error, or an
+        incomplete/shared-block-retained purge — keeps its archive entry,
+        metered ``fold_purge_deferred``. The connector's purge partitions
+        shared prefix blocks: blocks another session's checkpoint still owns
+        are never purged. The receipt stays in the ledger (the audit trail
+        is immutable); a later :meth:`restore` fails closed on the missing
+        archive entry.
+        """
+        with self._lock:
+            receipt = self._ledger.get(fold_id)
+            if receipt is None:
+                raise FoldRestoreError(f"no fold receipt for {fold_id!r}")
+            session = self._sessions.get(receipt["session_id"])
+            binding = receipt.get("kv_checkpoint")
+            outcome = None
+            if binding is not None:
+                if self._kv_freeze_hook is None:
+                    if session is not None:
+                        session.metrics["fold_purge_deferred"] += 1
+                    return {
+                        "fold_id": fold_id,
+                        "purged": False,
+                        "reason_code": "purge_no_connector",
+                    }
+                from .context.native_transition import (
+                    NativeContextCheckpointBinding,
+                )
+
+                try:
+                    parsed = NativeContextCheckpointBinding.from_dict(binding)
+                    outcome = self._kv_freeze_hook.purge(parsed)
+                except Exception:
+                    outcome = None
+                if outcome is None or not getattr(outcome, "completed", False):
+                    if session is not None:
+                        session.metrics["fold_purge_deferred"] += 1
+                    return {
+                        "fold_id": fold_id,
+                        "purged": False,
+                        "reason_code": (
+                            getattr(outcome, "reason_code", None) or "purge_hook_error"
+                        ),
+                    }
+            self._archive.pop(fold_id, None)
+            if session is not None:
+                session.metrics["folds_purged"] += 1
+            result: Dict[str, Any] = {
+                "fold_id": fold_id,
+                "purged": True,
+                "reason_code": (
+                    getattr(outcome, "reason_code", None) or "archive_only"
+                ),
+            }
+            if outcome is not None:
+                result["kv_purged_blocks"] = getattr(outcome, "purged_blocks", 0)
+                result["kv_purged_bytes"] = getattr(outcome, "purged_bytes", 0)
+                result["kv_shared_blocks"] = getattr(outcome, "shared_blocks", 0)
+            return result
 
     def _truncate_to_budget(self, text: str, budget: int) -> str:
         """The longest verbatim prefix of ``text`` that, plus the truncation
@@ -1306,7 +1586,11 @@ class HistoryFolder:
         break. M18 Track C: per-session counters also carry
         ``restoration_reload_directives`` (issued reload fast-lane
         directives) and ``restore_fallbacks`` (text-path restores by
-        fast-lane decline reason).
+        fast-lane decline reason). M18 Track B: ``folds_kv_frozen`` (folds
+        whose checkpoint binding landed), ``fold_freeze_failed`` /
+        ``fold_freeze_block_mismatch`` (freeze degradations — the fold
+        still applied text-only), and ``folds_purged`` /
+        ``fold_purge_deferred`` (the shared archive+checkpoint lifecycle).
         """
         with self._lock:
             sessions: Dict[str, Dict] = {}
@@ -1320,6 +1604,11 @@ class HistoryFolder:
                 "tokens_folded_away": 0,
                 "restoration_hits": 0,
                 "restoration_reload_directives": 0,
+                "folds_kv_frozen": 0,
+                "fold_freeze_failed": 0,
+                "fold_freeze_block_mismatch": 0,
+                "folds_purged": 0,
+                "fold_purge_deferred": 0,
             }
             tier_totals = {tier: 0 for tier in GIST_TIERS}
             reason_totals = {reason: 0 for reason in DECLINE_REASONS}
