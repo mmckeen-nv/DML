@@ -14,7 +14,10 @@ import hashlib
 import json
 import math
 import os
-import resource
+try:
+    import resource
+except ImportError:  # Windows: no POSIX resource module
+    resource = None  # type: ignore[assignment]
 import sys
 import time
 from pathlib import Path
@@ -386,7 +389,11 @@ class DeadlineSupervisor:
         return deepcopy(self._attempts)
 
 
-def _rusage_sample():
+def _rusage_sample() -> "tuple[float, int]":
+    if resource is None:
+        # Windows has no getrusage; CPU/RSS are unmeasurable here and reported
+        # as zero for this development-only instrumentation.
+        return 0.0, 0
     usage = resource.getrusage(resource.RUSAGE_SELF)
     # ru_maxrss is bytes on Darwin and kibibytes on Linux; normalize to bytes.
     peak = usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024
