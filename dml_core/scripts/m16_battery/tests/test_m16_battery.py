@@ -16,12 +16,12 @@ from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+REPO_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.m16_battery import harness, scorer, tasks_data, transcript  # noqa: E402
 
-VERIFIERS = REPO_ROOT / "scripts" / "m16_battery" / "verifiers"
+VERIFIERS = REPO_ROOT / "dml_core" / "scripts" / "m16_battery" / "verifiers"
 
 VERIFIER_BY_TASK = {
     "log-triage": "log_triage.py",
