@@ -375,6 +375,7 @@ def _lattice_config(storage_dir: Path) -> dict:
         "storage_dir": str(storage_dir),
         "metrics_enabled": False,
         "similarity_threshold": 0.0,
+        "level_weight": 0.25,  # gist-first serving is the longhaul gate's declared plan
         "capacity": 10000,
         "dpm": {"enable": False, "mode": "disabled",
                 "include_in_context": False, "include_in_preamble": False},

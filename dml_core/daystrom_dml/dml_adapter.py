@@ -537,6 +537,11 @@ class DMLAdapter:
             aging_callback=self._run_aging,
             enable_quality_on_retrieval=self.enable_quality_on_retrieval,
             similarity_threshold=float(self.config.get("similarity_threshold", 0.0)),
+            # F3 gist-first ranking is a gated feature (M15 gate config:
+            # "gist-first-v3" gated). Off by default so the production
+            # exact-ranking tie-break (ascending memory ID) holds; the
+            # gist-first gate config enables it explicitly.
+            level_weight=float(self.config.get("level_weight", 0.0)),
             ann_min_items=self.settings.ann_min_items,
             ann_candidate_multiplier=self.settings.ann_candidate_multiplier,
             scope_cache_bytes=self.settings.scope_cache_bytes,
