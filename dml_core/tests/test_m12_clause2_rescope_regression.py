@@ -109,8 +109,13 @@ def test_sealed_clauses_1_3_4_reproduced_exactly(name, workload, control):
     sealed_c1 = dict(sealed["clauses"]["clause_1"])
     rescore_tri = dict(rescore_c1.pop("paired_trinomial"))
     sealed_tri = dict(sealed_c1.pop("paired_trinomial"))
+    # The Wilks threshold is ``statistics.NormalDist().inv_cdf(...) ** 2``.
+    # CPython 3.13 rewrote NormalDist.inv_cdf with a more accurate inverse-ERF,
+    # so the value differs from 3.10/3.11 in the ~1e-12 range. Tolerance is
+    # wide enough for that cross-version float noise yet far below any real
+    # threshold regression.
     assert rescore_tri.pop("threshold") == pytest.approx(
-        sealed_tri.pop("threshold"), rel=0, abs=1e-12)
+        sealed_tri.pop("threshold"), rel=0, abs=1e-9)
     assert json.dumps(rescore_c1, sort_keys=True) == \
         json.dumps(sealed_c1, sort_keys=True)
     assert json.dumps(rescore_tri, sort_keys=True) == \

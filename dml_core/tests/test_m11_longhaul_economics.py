@@ -189,7 +189,14 @@ def _checkpoint(ledger_write_calls: int, ledger_maint_calls: int, est_calls: int
     ledger["maintenance"]["summarizer_calls"] = ledger_maint_calls
     estimator = {"summarizer_calls": est_calls,
                  "input_tokens": 10 * est_calls, "output_tokens": est_calls}
-    return ("checkpoint", ledger, estimator)
+    # M15 Track A: the tiered compactor's per-bucket counters. Synthetic
+    # checkpoints model a model-only compactor (no extractive calls), so the
+    # model-call delta equals the ledger call delta per bucket.
+    compactor = {
+        "write": {"extractive_calls": 0, "model_calls": ledger_write_calls},
+        "maintenance": {"extractive_calls": 0, "model_calls": ledger_maint_calls},
+    }
+    return ("checkpoint", ledger, estimator, compactor)
 
 
 def test_phase_attribution_assigns_single_active_bucket():
