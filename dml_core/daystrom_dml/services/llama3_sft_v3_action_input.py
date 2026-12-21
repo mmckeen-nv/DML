@@ -57,6 +57,43 @@ VERSIONS = {
     "safetensors": "0.7.0",
     "peft": "0.21.1",
 }
+
+_DEVELOPMENT_RUNTIME_KEYS = frozenset({"label", "platform_machine", "driver", "device_name", "capability"})
+
+
+def _validate_development_runtime(identity):
+    """Shape-check a development runtime identity (never a production/qualified identity)."""
+    if type(identity) is not dict or set(identity) != _DEVELOPMENT_RUNTIME_KEYS:
+        raise ModelInputError(
+            "development_runtime must declare exactly: label, platform_machine, driver, device_name, capability"
+        )
+    label = identity["label"]
+    if type(label) is not str or not label.startswith("development-"):
+        raise ModelInputError("development_runtime label must be a 'development-*' string")
+    for key in ("platform_machine", "driver", "device_name"):
+        if type(identity[key]) is not str or not identity[key]:
+            raise ModelInputError(f"development_runtime {key} must be a non-empty string")
+    capability = identity["capability"]
+    if type(capability) is not tuple or len(capability) != 2 or any(type(v) is not int for v in capability):
+        raise ModelInputError("development_runtime capability must be a (major, minor) int tuple")
+
+
+_DEVELOPMENT_CHECKPOINT_KEYS = frozenset({"label", "manifest_sha256", "adapter_sha256"})
+
+
+def _validate_development_checkpoint(identity):
+    """Shape-check a development checkpoint identity (never a qualified/production checkpoint)."""
+    if type(identity) is not dict or set(identity) != _DEVELOPMENT_CHECKPOINT_KEYS:
+        raise ModelInputError("development_checkpoint must declare exactly: label, manifest_sha256, adapter_sha256")
+    label = identity["label"]
+    if type(label) is not str or not label.startswith("development-"):
+        raise ModelInputError("development_checkpoint label must be a 'development-*' string")
+    for key in ("manifest_sha256", "adapter_sha256"):
+        value = identity[key]
+        if type(value) is not str or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+            raise ModelInputError(f"development_checkpoint {key} must be a 64-character lowercase hex string")
+
+
 IMAGE = "sha256:bf05c8a0d56f7ed2fe279e0c0c876dd2bb813dd34702d975fa6ab640860ce825"
 
 
@@ -158,9 +195,13 @@ def _relative(root, name):
     return resolved
 
 
-def verify_manifest(directory):
+def verify_manifest(directory, *, development_checkpoint=None):
+    if development_checkpoint is not None:
+        _validate_development_checkpoint(development_checkpoint)
     root = Path(directory).resolve(strict=True)
     manifest = json.loads((root / MANIFEST_NAME).read_text())
+    if development_checkpoint is not None and sha(root / MANIFEST_NAME) != development_checkpoint["manifest_sha256"]:
+        raise ModelInputError("Development checkpoint manifest digest differs")
     if (
         manifest.get("schema_version") != MANIFEST_VERSION
         or manifest.get("model_id") != MODEL
@@ -209,9 +250,15 @@ def verify_manifest(directory):
     for name in required:
         if model / name not in paths.values():
             raise ModelInputError("Model inventory incomplete")
-    for name, expected in CHECKPOINT.items():
+    if development_checkpoint is not None:
+        checkpoint = {**CHECKPOINT, "adapter_model.safetensors": development_checkpoint["adapter_sha256"]}
+        checkpoint_error = "Development checkpoint adapter hash differs"
+    else:
+        checkpoint = CHECKPOINT
+        checkpoint_error = "Only final scheduled SFTv3 checkpoint is admitted"
+    for name, expected in checkpoint.items():
         if adapter / name not in paths.values() or sha(adapter / name) != expected:
-            raise ModelInputError("Only final scheduled SFTv3 checkpoint is admitted")
+            raise ModelInputError(checkpoint_error)
     config = json.loads((model / "config.json").read_text())
     generation = json.loads((model / "generation_config.json").read_text())
     if (
@@ -285,14 +332,28 @@ def identity_for_manifest(manifest):
 class LocalLlama3SFTV3ActionInputConsumer:
     """Own bounded, authenticated, single-use exact-input artifacts."""
 
-    def __init__(self, snapshot_directory, *, consumer_profile=LLAMA3_SFT_V3_CONSUMER_PROFILE, offline=False):
+    def __init__(
+        self,
+        snapshot_directory,
+        *,
+        consumer_profile=LLAMA3_SFT_V3_CONSUMER_PROFILE,
+        offline=False,
+        development_runtime=None,
+        development_checkpoint=None,
+    ):
+        if development_runtime is not None:
+            _validate_development_runtime(development_runtime)
+        self._development_runtime = None if development_runtime is None else dict(development_runtime)
+        if development_checkpoint is not None:
+            _validate_development_checkpoint(development_checkpoint)
+        self._development_checkpoint = None if development_checkpoint is None else dict(development_checkpoint)
         if consumer_profile != LLAMA3_SFT_V3_CONSUMER_PROFILE:
             raise ModelInputError("Unknown Llama SFT consumer profile")
         self._lock = RLock()
         self._offline = offline
         self._closed = False
         self._root, self.manifest, self._files, self._model_path, self._adapter_path = verify_manifest(
-            snapshot_directory
+            snapshot_directory, development_checkpoint=self._development_checkpoint
         )
         self._manifest_digest = sha(self._root / MANIFEST_NAME)
         self._stats = {str(p): p.stat() for p in self._files.values()}
@@ -342,12 +403,22 @@ class LocalLlama3SFTV3ActionInputConsumer:
             observed_driver = subprocess.check_output(
                 ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"], text=True
             ).strip()
+            if self._development_runtime is not None:
+                expected = (
+                    self._development_runtime["driver"],
+                    self._development_runtime["device_name"],
+                    self._development_runtime["capability"],
+                )
+                label = "Development"
+            else:
+                expected = ("590.48.01", "NVIDIA GB300", (10, 3))
+                label = "Qualified"
             if (
-                observed_driver != "590.48.01"
-                or torch.cuda.get_device_name(0) != "NVIDIA GB300"
-                or torch.cuda.get_device_capability(0) != (10, 3)
-            ):
-                raise ModelInputError("Qualified CUDA hardware/driver differs")
+                observed_driver,
+                torch.cuda.get_device_name(0),
+                torch.cuda.get_device_capability(0),
+            ) != expected:
+                raise ModelInputError(f"{label} CUDA hardware/driver differs")
 
     def __enter__(self):
         self._require_open()
@@ -386,17 +457,34 @@ class LocalLlama3SFTV3ActionInputConsumer:
             raise ModelInputError("Tokenizer drift")
         if not self._offline:
             actual = {name: importlib.metadata.version(name) for name in VERSIONS}
+            machine = (
+                self._development_runtime["platform_machine"] if self._development_runtime is not None else "aarch64"
+            )
             if (
                 actual != VERSIONS
                 or platform.system() != "Linux"
-                or platform.machine() != "aarch64"
+                or platform.machine() != machine
                 or os.getuid() != 1000
                 or os.getgid() != 1000
             ):
-                raise ModelInputError("Inference runtime differs")
+                raise ModelInputError(
+                    "Development inference runtime differs"
+                    if self._development_runtime is not None
+                    else "Inference runtime differs"
+                )
             env = self.manifest["runtime"]["required_environment"]
             if env.get("CUBLAS_WORKSPACE_CONFIG") != ":4096:8" or any(os.environ.get(k) != v for k, v in env.items()):
                 raise ModelInputError("Inference environment differs")
+
+    @property
+    def development_runtime_identity(self):
+        """Declared development identity (None on the qualified runtime path)."""
+        return None if self._development_runtime is None else dict(self._development_runtime)
+
+    @property
+    def development_checkpoint_identity(self):
+        """Declared development checkpoint identity (None on the qualified snapshot path)."""
+        return None if self._development_checkpoint is None else dict(self._development_checkpoint)
 
     def _auth_tag(self, artifact):
         return hmac.new(self._auth_key, canonical_json(artifact.signing_payload()), hashlib.sha256).hexdigest()

@@ -371,7 +371,7 @@ class TestEndToEndSmokeTest(unittest.TestCase):
 
             try:
                 # Ingest with agentic types
-                adapter.ingest_agentic(
+                write = adapter.ingest_agentic(
                     text="Deployed to production successfully",
                     kind=MemoryKind.ACTION,
                     meta={
@@ -386,6 +386,18 @@ class TestEndToEndSmokeTest(unittest.TestCase):
                         }
                     },
                 )
+
+                # M11 F1: fresh scratch records are gated out of default
+                # retrieval until verification promotes them.
+                assert write["accepted"] and write["promotion_state"] == "scratch"
+                gated = adapter.retrieve_context(prompt="What happened in deployment?")
+                self.assertNotIn("production", gated["raw_context"].lower())
+
+                entry = next(
+                    entry for entry in adapter.agentic_promotion.scratch.entries
+                    if entry.id == write["memory_id"]
+                )
+                assert adapter.agentic_promotion.promote_to_verified(entry)
 
                 # Retrieve
                 report = adapter.retrieve_context(

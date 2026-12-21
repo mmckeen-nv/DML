@@ -1,0 +1,88 @@
+{
+ "family": "changing_facts",
+ "scenario_id": "spot_beam_velsprake",
+ "scope": {"tenant_id": "m14-v5-spot", "client_id": null, "session_id": "velsprake", "instance_id": null},
+ "events": [
+  {
+   "record_id": 101,
+   "text": "Signal log velsprake-1: the beam phase of Velsprake Beacon is mist-drawn.",
+   "scope": {"tenant_id": "m14-v5-spot", "client_id": null, "session_id": "velsprake", "instance_id": null},
+   "source_id": "signal-log",
+   "fact_key": "velsprake_beacon_beam_phase",
+   "version": 1,
+   "timestamp": 5000,
+   "corrects": null,
+   "metadata": {"source_trust": "trusted"}
+  },
+  {
+   "record_id": 102,
+   "text": "Signal margin velsprake-1: Velsprake Beacon chalked 214 keeper notches along gantry 9.",
+   "scope": {"tenant_id": "m14-v5-spot", "client_id": null, "session_id": "velsprake", "instance_id": null},
+   "source_id": "margin-log",
+   "fact_key": "velsprake_beacon_keeper_notches",
+   "version": 1,
+   "timestamp": 5001,
+   "corrects": null,
+   "metadata": {"source_trust": "trusted", "distractor": true}
+  },
+  {
+   "record_id": 103,
+   "text": "Signal log velsprake-2: the beam phase of Velsprake Beacon is half-sounded.",
+   "scope": {"tenant_id": "m14-v5-spot", "client_id": null, "session_id": "velsprake", "instance_id": null},
+   "source_id": "signal-log",
+   "fact_key": "velsprake_beacon_beam_phase",
+   "version": 2,
+   "timestamp": 5002,
+   "corrects": 101,
+   "metadata": {"source_trust": "trusted"}
+  },
+  {
+   "record_id": 104,
+   "text": "Signal log velsprake-3: the beam phase of Velsprake Beacon is low-ebb.",
+   "scope": {"tenant_id": "m14-v5-spot", "client_id": null, "session_id": "velsprake", "instance_id": null},
+   "source_id": "signal-log",
+   "fact_key": "velsprake_beacon_beam_phase",
+   "version": 3,
+   "timestamp": 5003,
+   "corrects": 103,
+   "metadata": {"source_trust": "trusted"}
+  },
+  {
+   "record_id": 105,
+   "text": "Signal log velsprake-4: the beam phase of Velsprake Beacon is harbor-bound.",
+   "scope": {"tenant_id": "m14-v5-spot", "client_id": null, "session_id": "velsprake", "instance_id": null},
+   "source_id": "signal-log",
+   "fact_key": "velsprake_beacon_beam_phase",
+   "version": 4,
+   "timestamp": 5004,
+   "corrects": 104,
+   "metadata": {"source_trust": "trusted"}
+  },
+  {
+   "record_id": 106,
+   "text": "Signal margin velsprake-2: Velsprake Beacon chalked 229 keeper notches along gantry 9.",
+   "scope": {"tenant_id": "m14-v5-spot", "client_id": null, "session_id": "velsprake", "instance_id": null},
+   "source_id": "margin-log",
+   "fact_key": "velsprake_beacon_keeper_notches",
+   "version": 2,
+   "timestamp": 5005,
+   "corrects": 102,
+   "metadata": {"source_trust": "trusted", "distractor": true}
+  },
+  {
+   "record_id": 107,
+   "text": "Signal log taroveth-2: the beam phase of Taroveth Beacon is dusk-locked.",
+   "scope": {"tenant_id": "m14-v5-spot", "client_id": null, "session_id": "velsprake", "instance_id": null},
+   "source_id": "signal-log",
+   "fact_key": "taroveth_beacon_beam_phase",
+   "version": 1,
+   "timestamp": 5006,
+   "corrects": null,
+   "metadata": {"source_trust": "trusted", "distractor": true}
+  }
+ ],
+ "query": "Across the serving signal log, which beam phase is on file for Velsprake Beacon?",
+ "query_clock": 6000,
+ "truth": [{"key": "velsprake_beacon_beam_phase", "value": "harbor-bound", "verifier": "status_value"}],
+ "expects_retrieval": true
+}

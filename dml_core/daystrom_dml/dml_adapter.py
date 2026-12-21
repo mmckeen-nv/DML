@@ -25,8 +25,9 @@ from .contracts.profile import (
 )
 from .checkpoint import CheckpointManager
 from .embeddings import Embedder, create_embedder, embed_texts
+from .extractive_compactor import COMPACTOR_EXTRACTIVE, COMPACTOR_MODEL
 from .gpt_runner import GPTRunner
-from .memory_store import MemoryItem, MemoryStore
+from .memory_store import ACCESS_VIA_SERVED, MemoryItem, MemoryStore
 from .vector_backend import NumpyVectorBackend
 from .metrics import (
     record_operation,
@@ -57,17 +58,21 @@ from .services.transactions import (
     PersistenceRollbackError,
     TransactionCoordinator,
 )
-from .services.receipt_ingestion import append_receipted, canonical_request, embedding_identity, validate_embedding_contract, ReceiptEmbeddingCompatibilityError
+from .services.receipt_ingestion import append_receipted, canonical_event_request, canonical_request, embedding_identity, validate_embedding_contract, ReceiptEmbeddingCompatibilityError
 from .services.receipt_lifecycle import canonical_retirement_request, retire_receipted
 from .services.receipt_supersession import canonical_supersession_request, supersede_receipted
 from .services.receipt_promotion import canonical_promotion_request, promote_receipted
 from .services.receipt_update import canonical_update_request, update_receipted
 from .services.context import build_context_report, compact_context
+from .services.episode_outcomes import outcome_memory_payload
 from .services.lifecycle import suppression_reason
+from .services.m8_accounting import known_or_unknown
+from .services.m12_metering import _lifecycle_snapshot, _usage_counts
 from .services.scoped_retrieval import (
     ScopedRetrievalRequest,
     recent_context_items,
     select_scoped_context,
+    serving_level_report,
     suppressed_context_items,
     survival_ledger_for_scope,
 )
@@ -77,7 +82,7 @@ from .stm.schema import STMState
 from . import utils
 from .agent_schema import AgenticMemorySchema, MemoryKind, MemoryPhase
 from .promotion_pipeline import PromotionPipeline, MemoryEntry
-from .policy_router import PolicyRouter, TaskType, RouterDecision
+from .policy_router import PolicyRouter, TaskType
 
 LOGGER = logging.getLogger(__name__)
 
@@ -125,6 +130,72 @@ DEFAULT_DML_TOP_K = 8
 MAX_RETRIEVAL_TOP_K = 10
 SURVIVAL_LEDGER_KIND = "survival_ledger"
 SURVIVAL_ANCHOR_RE = re.compile(r"\b[A-Z][A-Z0-9]+(?:-[A-Z0-9]+)+\b")
+
+# M15 Track A: compactor tier -> raw ledger counter. A summarizer that
+# declares no tier attributes as model (fail-closed, never credited as
+# extractive).
+_COMPACTOR_COUNTERS = {
+    COMPACTOR_EXTRACTIVE: "extractive_calls",
+    COMPACTOR_MODEL: "model_calls",
+}
+
+
+class _MeteringSummarizer(Summarizer):
+    """Summarizer proxy that records per-call cost into the adapter ledger.
+
+    M11 F8: every summarization is attributed to a stage bucket (``write`` for
+    ingest/merge compaction, ``maintenance`` for aging/abstraction/repair).
+    Call counts are exact; token totals are accumulated only from usage the
+    underlying backend actually reports (``last_usage`` on the summarizer or
+    its runner). Calls without reported usage increment
+    ``unknown_usage_calls`` so aggregates stay ``None`` rather than fabricated
+    (``m8_accounting.known_or_unknown``).
+
+    M15 Track A: each call is also attributed to its compactor tier
+    (``extractive_calls``/``model_calls`` per bucket, exposed via
+    :meth:`DMLAdapter.compactor_attribution`). A zero-token extractive call is
+    handled WITHOUT any station round-trip by the wrapped tier: it reports a
+    true-zero usage (0/0) with source ``deterministic-extractive``, so it
+    lands in the known-token totals as exactly 0 — never as a fake consumer
+    row and never as unknown usage. A summarizer declaring no tier attributes
+    as ``model`` (fail-closed).
+    """
+
+    def __init__(self, inner: Summarizer, ledger: Dict[str, Dict[str, int]], is_maintenance) -> None:
+        self._inner = inner
+        self._ledger = ledger
+        self._is_maintenance = is_maintenance
+
+    def summarize(self, text: str, max_len: int = 128) -> str:
+        bucket = self._ledger["maintenance" if self._is_maintenance() else "write"]
+        bucket["summarizer_calls"] += 1
+        succeeded = False
+        try:
+            result = self._inner.summarize(text, max_len=max_len)
+            succeeded = True
+            return result
+        finally:
+            if not succeeded:
+                bucket["failed_calls"] += 1
+            compactor = getattr(self._inner, "last_compactor", None)
+            counter = _COMPACTOR_COUNTERS.get(compactor, "model_calls") \
+                if isinstance(compactor, str) else "model_calls"
+            bucket[counter] += 1
+            usage = getattr(self._inner, "last_usage", None)
+            if usage is None:
+                runner = getattr(self._inner, "runner", None)
+                usage = getattr(runner, "last_usage", None)
+            counts = _usage_counts(usage)
+            if counts is None:
+                bucket["unknown_usage_calls"] += 1
+            else:
+                input_tokens, output_tokens = counts
+                bucket["known_input_tokens"] += input_tokens
+                bucket["known_output_tokens"] += output_tokens
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
 
 # Limit the amount of data returned by the knowledge endpoint to keep the
 # payload responsive even when the lattice contains thousands of memories.
@@ -235,6 +306,28 @@ class DMLAdapter:
             self.summarizer = DummySummarizer()
         else:
             self.summarizer = LLMSummarizer(self.runner)
+        # M11 F8 cost ledger: exact call counts plus consumer-reported token
+        # usage per stage. Token totals stay None whenever any call's usage
+        # is unknown; they are never zero-filled. M15 Track A: the raw
+        # buckets also carry the compactor-tier split (extractive/model);
+        # those counters feed ``compactor_attribution()`` only — the M12
+        # lifecycle ledger snapshot keeps its frozen v1 shape exactly.
+        self._cost_ledger: Dict[str, Dict[str, int]] = {
+            stage: {
+                "summarizer_calls": 0,
+                "failed_calls": 0,
+                "known_input_tokens": 0,
+                "known_output_tokens": 0,
+                "unknown_usage_calls": 0,
+                "extractive_calls": 0,
+                "model_calls": 0,
+            }
+            for stage in ("write", "maintenance")
+        }
+        self._maintenance_active = False
+        self.summarizer = _MeteringSummarizer(
+            self.summarizer, self._cost_ledger, lambda: self._maintenance_active
+        )
         self.storage_dir = self.settings.storage_dir.expanduser()
         self.storage_dir.mkdir(parents=True, exist_ok=True)
         self.personality_matrix = None if self._production_profile is not None else PersonalityMatrix(
@@ -401,13 +494,19 @@ class DMLAdapter:
 
             LOGGER.info("Agentic Mode enabled with router: %s", router_enabled)
 
-            # Initialize promotion pipeline
-            self.agentic_promotion = PromotionPipeline(
-                commitment_threshold=float(
-                    self.config.get("commitment_threshold", self.config.get("dml.commitment_threshold", 0.75))
-                ),
-                allow_action_observation=True,
-                strict_mode=True,
+            # Initialize promotion pipeline. M11 F1/F7: honor the documented
+            # nested agentic_promotion config (fail-closed on unknown keys)
+            # and persist promotion state to its own checksummed JSONL
+            # authority so gating survives restart. Receipt-journal adapters
+            # keep the process-local pipeline: the receipt store is the
+            # canonical authority there and agentic ingest is outside that
+            # profile.
+            promotion_state_path = None
+            if self._persistence_enabled and self._journal is None:
+                promotion_state_path = self.storage_dir / "agentic_promotion_state.jsonl"
+            self.agentic_promotion = PromotionPipeline.from_config(
+                self.config,
+                state_path=promotion_state_path,
             )
 
             LOGGER.info("Agentic promotion pipeline initialized")
@@ -651,7 +750,7 @@ class DMLAdapter:
         text: str,
         kind: Union[MemoryKind, str],
         meta: Optional[Dict] = None,
-    ) -> None:
+    ) -> Dict[str, Any]:
         """
         Agentic ingest - validates schema and routes through promotion pipeline.
 
@@ -659,9 +758,19 @@ class DMLAdapter:
             text: Memory content.
             kind: Type of memory (action, observation, plan, error).
             meta: Optional metadata with phase, tool, provenance, etc.
+
+        Returns:
+            An acknowledged write result: ``accepted``, ``memory_id``,
+            ``promotion_state``, and ``errors``. Rejections are explicit here
+            and never indistinguishable from success.
         """
+        rejected: Dict[str, Any] = {
+            "accepted": False,
+            "memory_id": None,
+            "promotion_state": None,
+        }
         if not text:
-            return
+            return {**rejected, "errors": ["Required field 'text' missing or empty"]}
 
         # Add agentic metadata. Public callers historically pass both
         # MemoryKind enum members and raw string values; normalize once so the
@@ -682,7 +791,7 @@ class DMLAdapter:
 
             if not is_valid:
                 LOGGER.warning(f"Agentic memory rejected: {errors}")
-                return
+                return {**rejected, "errors": list(errors)}
 
         # Add to memory store (existing behavior)
         embedding = self.embedder.embed(text)
@@ -699,6 +808,8 @@ class DMLAdapter:
         elif self.metrics_enabled:
             record_operation("rag_mirroring_skipped")
 
+        promotion_state: Optional[str] = None
+
         # Add to promotion pipeline in agentic mode
         if self.agentic_mode_enabled and self.agentic_router:
             memory_entry = MemoryEntry(
@@ -710,6 +821,15 @@ class DMLAdapter:
                 phase=agentic_meta.get("phase"),
                 tool=agentic_meta.get("tool"),
                 outcome=agentic_meta.get("outcome"),
+                # M11 F1 identity repair: the promotion entry shares the
+                # canonical store record's identity and authority values so
+                # retrieval gating and promotion decisions act on the same
+                # record the caller wrote (no more id=0 / fidelity=0.5 drift).
+                id=item.id,
+                salience=item.salience,
+                fidelity=item.fidelity,
+                level=item.level,
+                summary_of=list(item.summary_of or []),
             )
 
             # Route through promotion pipeline
@@ -720,6 +840,7 @@ class DMLAdapter:
                 # Plans and artifacts go directly to verified
                 self.agentic_promotion.verified.add(memory_entry)
                 LOGGER.debug(f"Added {kind_value} to verified store")
+            promotion_state = self.agentic_promotion.promotion_state(item.id)
 
         self._maybe_update_survival_ledger(text, agentic_meta)
         self._persist_dml_state()
@@ -728,6 +849,40 @@ class DMLAdapter:
         if self.metrics_enabled:
             record_operation("lattice_write")
             update_memory_gauge(len(self.store.items()))
+        return {
+            "accepted": True,
+            "memory_id": int(item.id),
+            "promotion_state": promotion_state,
+            "errors": [],
+        }
+
+    @outside_production_profile
+    def record_outcome(
+        self,
+        terminal: Dict[str, Any],
+        *,
+        outcome: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Persist a terminal episode outcome as a gated agentic memory (F6).
+
+        The terminal (``episode_outcomes.build_terminal`` shape) is validated,
+        mapped to an observation record carrying task/episode provenance and
+        outcome typing, and written through :meth:`ingest_agentic`. Terminal
+        outcomes land in scratch: they are gated out of default retrieval
+        until explicit verification promotes them.
+
+        Returns the acknowledged write result from ``ingest_agentic`` plus the
+        resolved outcome and provenance echoed back to the caller.
+        """
+        payload = outcome_memory_payload(terminal, outcome=outcome)
+        result = self.ingest_agentic(payload["text"], payload["kind"], payload["meta"])
+        provenance = payload["meta"]["provenance"]
+        return {
+            **result,
+            "outcome": payload["meta"]["outcome"],
+            "task_id": provenance["task_id"],
+            "episode_id": provenance["episode_id"],
+        }
 
     @outside_production_profile
     def get_context(self, query: str, max_tokens: int = 1000) -> str:
@@ -2018,16 +2173,78 @@ class DMLAdapter:
         }
 
     @_serialized_mutation
-    def _run_aging(self) -> None:
-        self.store.decay_step()
+    def _run_aging(self, now: Optional[float] = None) -> None:
+        """One aging pass, optionally at an injected effective time.
+
+        ``now`` lets the differentiator gate and tests age the lattice by weeks
+        in milliseconds without wall-clock; it is threaded to ``decay_step`` so
+        the maintenance bucket still attributes any abstraction summarization to
+        maintenance (never to the write path). Omitted, the pass uses real time.
+        """
+        self._maintenance_active = True
+        try:
+            self.store.decay_step(now=now)
+        finally:
+            self._maintenance_active = False
         self._persist_dml_state()
+
+    @outside_production_profile
+    def run_aging(self, now: Optional[float] = None) -> None:
+        """Public clock-injectable aging pass (F8): age the lattice to ``now``.
+
+        Deterministic long-horizon workloads inject a simulated timestamp here so
+        decay/abstraction still runs through the maintenance metering path.
+        """
+        self._run_aging(now=now)
+
+    def lifecycle_cost_ledger(self) -> Dict[str, object]:
+        """Return a detached M12 write/maintenance consumer-usage snapshot.
+
+        Derived token totals are ``None`` for any bucket containing an unknown
+        attempt. A bucket with no calls remains an exact architectural zero.
+        """
+        return _lifecycle_snapshot(self._cost_ledger)
+
+    def compactor_attribution(self) -> Dict[str, Dict[str, int]]:
+        """M15 Track A: the metered ledger's compactor-tier split.
+
+        Per stage bucket, the exact count of metered summarizer calls served
+        by the deterministic extractive tier (zero model tokens, usage source
+        ``deterministic-extractive``) vs the model tier. ``extractive_calls``
+        + ``model_calls`` always equals the bucket's ``summarizer_calls``.
+        Detached copy; mutating it cannot touch live counters.
+        """
+        return copy.deepcopy({
+            bucket: {
+                "extractive_calls": counters["extractive_calls"],
+                "model_calls": counters["model_calls"],
+            }
+            for bucket, counters in self._cost_ledger.items()
+        })
+
+    @outside_production_profile
+    def maintenance_cost(self) -> Optional[int]:
+        """Resolve the metered maintenance summarizer cost for ``build_terminal``.
+
+        Returns the exact input+output token total when every maintenance call
+        reported usage, or ``None`` when any call left usage unknown — the same
+        convention as the retrieval report's maintenance stage (F8). It is never
+        fabricated as zero.
+        """
+        counters = self._cost_ledger["maintenance"]
+        known = counters["known_input_tokens"] + counters["known_output_tokens"]
+        return known_or_unknown(known, counters["unknown_usage_calls"])
 
     @outside_production_profile
     def run_maintenance(self, sample_ratio: float = 0.1) -> None:
         """Run a maintenance pass to assess quality without slowing retrieval."""
 
         self._require_legacy_mutations()
-        self.store.maintenance_pass(sample_ratio=sample_ratio)
+        self._maintenance_active = True
+        try:
+            self.store.maintenance_pass(sample_ratio=sample_ratio)
+        finally:
+            self._maintenance_active = False
 
     # ------------------------------------------------------------------
     # Multi-tenant helpers used by the DML memory service
@@ -2158,6 +2375,43 @@ class DMLAdapter:
         return append_receipted(self._journal, request=request, request_digest=digest,
             key=idempotency_key, embed=self.embedder.embed, capacity=self.store.capacity,
             embedding_space=self._receipt_embedding_space, hydrate=hydrate, degraded=degraded)
+
+    @admitted_profile_operation
+    def ingest_memory_event_receipted(self, text: str, *, event_time, idempotency_key: str,
+                               tenant_id: str, client_id: Optional[str] = None,
+                               session_id: Optional[str] = None, instance_id: Optional[str] = None,
+                               kind: Optional[str] = None, meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Append one journal-only memory whose authority timestamp is event time.
+
+        Separately versioned (dml-append-request-v2): the finite event time is
+        bound into the canonical request, its idempotency digest and the stored
+        timestamp, while commit time is retained in record metadata. The
+        historical commit-time ingestion API above is unchanged. Admission to
+        the frozen profile contract remains pending independent API review.
+        """
+        if int(getattr(self._mutation_local, "depth", 0)):
+            raise ValueError("Receipt ingestion cannot be nested in a compensating transaction")
+        if not self._receipts_enabled or self._journal is None:
+            raise ValueError("Receipt ingestion requires persistence.journal and persistence.receipts")
+        if self.mirror_agentic_memory_to_rag:
+            raise ValueError("Receipt ingestion does not support external RAG mirroring")
+        request, digest = canonical_event_request(text, event_time=event_time, tenant_id=tenant_id,
+            client_id=client_id, session_id=session_id, instance_id=instance_id, kind=kind, meta=meta)
+        def hydrate(revision, payload):
+            validate_snapshot(payload)
+            self.store.import_state(payload)
+            self.query_cache.clear()
+            self._last_observed_state = (revision, self._journal.path.stat().st_mtime_ns)
+            with self._persist_lock:
+                self._clear_durability_failure_locked("receipt_runtime")
+        def degraded(exc):
+            self._last_observed_state = None
+            with self._persist_lock:
+                self._durability_failures["receipt_runtime"] = type(exc).__name__
+        return append_receipted(self._journal, request=request, request_digest=digest,
+            key=idempotency_key, embed=self.embedder.embed, capacity=self.store.capacity,
+            embedding_space=self._receipt_embedding_space, hydrate=hydrate, degraded=degraded,
+            event_time=event_time)
 
     @admitted_profile_operation
     def retire_memory_receipted(self, memory_id: int, *, expected_memory_digest: str,
@@ -2499,6 +2753,8 @@ class DMLAdapter:
         dpm_relationship_id: Optional[str] = None,
         include_quarantined: bool = False,
         as_of: Optional[float] = None,
+        include_scratch: bool = False,
+        include_failed: bool = False,
     ) -> Dict[str, Any]:
         if self._production_profile is not None:
             validate_profile_retrieval(
@@ -2527,7 +2783,147 @@ class DMLAdapter:
                 dpm_relationship_id=dpm_relationship_id,
                 include_quarantined=include_quarantined,
                 as_of=as_of,
+                include_scratch=include_scratch,
+                include_failed=include_failed,
             )
+
+    def _route_retrieval(
+        self, prompt: str, phase_enum: Optional[MemoryPhase]
+    ) -> Optional[Dict[str, Any]]:
+        """Return the router's decision record for this retrieval (F7).
+
+        The wave-2 ``PolicyRouter.route`` API is preferred: it resolves task
+        type from the task text itself (never a silent chat fallback) and
+        returns a JSON-safe record. Routers that only expose the legacy
+        ``decide`` API (test doubles) keep their exact legacy call shape and
+        are normalized into the same record shape.
+        """
+        router = self.agentic_router
+        if router is None:
+            return None
+        route = getattr(router, "route", None)
+        if callable(route):
+            return route(prompt, phase_enum, token_pressure=0.0)
+        legacy = router.decide(
+            meta={"prompt": prompt[:100]},  # Sample for task detection
+            phase=phase_enum,
+            token_pressure=0.0,
+        )
+        if legacy is None:
+            return None
+        return {
+            "api": "decide",
+            "enabled": True,
+            "applied": True,
+            "task_type": getattr(getattr(legacy, "task_type", None), "value", None),
+            "phase": phase_enum.value if phase_enum else None,
+            "profile": getattr(legacy, "selected_profile", None),
+            "overrides": dict(vars(getattr(legacy, "overrides", None) or {})),
+            "reasons": list(getattr(legacy, "reasons", []) or []),
+            "task_text_preview": (prompt or "")[:100],
+        }
+
+    def _promotion_gate(
+        self, item: "MemoryItem", *, include_scratch: bool, include_failed: bool
+    ) -> bool:
+        """F1 retrieval gate: promotion state decides default visibility.
+
+        Entries tracked by the promotion pipeline are retrievable only per
+        ``PromotionPipeline.is_retrievable`` (verified/durable by default;
+        scratch and failed outcomes require explicit opt-in). Untracked
+        records (plain ``ingest`` writes, which the pipeline never governed)
+        retain legacy visibility, except that an explicit failed outcome is
+        excluded by default there as well.
+        """
+        pipeline = getattr(self, "agentic_promotion", None)
+        if pipeline is None:
+            return True
+        state = pipeline.promotion_state(item.id)
+        if state is None:
+            if not include_failed:
+                outcome = str((item.meta or {}).get("outcome") or "").strip().lower()
+                if outcome in {"fail", "failed", "error"}:
+                    return False
+            return True
+        return pipeline.is_retrievable(
+            item, include_scratch=include_scratch, include_failed=include_failed
+        )
+
+    def _drilldown_eligible(self) -> bool:
+        """F5 fail-closed check: drill-down only with a configured RAG store."""
+        if not bool(self.config.get("dml.drilldown_enabled", True)):
+            return False
+        rag_store = getattr(self, "rag_store", None)
+        if rag_store is None:
+            return False
+        try:
+            return bool(rag_store.descriptors())
+        except Exception:  # pragma: no cover - defensive: never break reads
+            LOGGER.exception("Failed to inspect RAG backends for drill-down")
+            return False
+
+    def _cost_report(
+        self,
+        entries: List[Dict[str, Any]],
+        items: List["MemoryItem"],
+        tokens_used: int,
+        drilldown: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Assemble the F8 cost ledger for one retrieval report.
+
+        Read tokens served are split by abstraction level (gist vs full
+        record) using the served items' lineage handles; write-side compaction
+        and maintenance buckets are the adapter-lifetime metered summarizer
+        counters. Read/context token counts are estimator-derived and labeled
+        as such; write/maintenance token totals are consumer-reported and stay
+        ``None`` whenever any call left usage unknown.
+        """
+        serving_by_id = {
+            entry["id"]: entry for entry in serving_level_report(items)["items"]
+        }
+        gist_tokens = 0
+        record_tokens = 0
+        for entry in entries:
+            try:
+                served = serving_by_id.get(int(entry["id"]))
+            except (TypeError, ValueError, KeyError):
+                served = None
+            tokens = int(entry.get("tokens") or 0)
+            if served is not None and served["serving"] == "gist":
+                gist_tokens += tokens
+            else:
+                record_tokens += tokens
+        drilldown_tokens = None
+        if drilldown is not None:
+            drilldown_tokens = int((drilldown.get("cost") or {}).get("record_tokens") or 0)
+
+        def stage(bucket: str) -> Dict[str, Any]:
+            counters = self._cost_ledger[bucket]
+            return {
+                "summarizer_calls": counters["summarizer_calls"],
+                "input_tokens": known_or_unknown(
+                    counters["known_input_tokens"], counters["unknown_usage_calls"]
+                ),
+                "output_tokens": known_or_unknown(
+                    counters["known_output_tokens"], counters["unknown_usage_calls"]
+                ),
+                "known_input_tokens": counters["known_input_tokens"],
+                "known_output_tokens": counters["known_output_tokens"],
+                "unknown_usage_calls": counters["unknown_usage_calls"],
+            }
+
+        return {
+            "schema_version": "dml-cost-ledger-v1",
+            "read": {
+                "gist_tokens": gist_tokens,
+                "record_tokens": record_tokens,
+                "drilldown_tokens": drilldown_tokens,
+                "served_tokens": tokens_used,
+                "token_counts_estimated": True,
+            },
+            "write": stage("write"),
+            "maintenance": stage("maintenance"),
+        }
 
     def _retrieve_context_owned(
         self,
@@ -2545,6 +2941,8 @@ class DMLAdapter:
         include_quarantined: bool = False,
         as_of: Optional[float] = None,
         query_embedding: Optional[np.ndarray] = None,
+        include_scratch: bool = False,
+        include_failed: bool = False,
     ) -> Dict[str, Any]:
         """
         Retrieve context with agentic-aware routing.
@@ -2555,28 +2953,29 @@ class DMLAdapter:
         effective_time = time.time() if as_of is None else float(as_of)
         if not np.isfinite(effective_time):
             raise ValueError("as_of must be finite")
-        decision: Optional[RouterDecision] = None
+        decision: Optional[Dict[str, Any]] = None
         phase_enum = self._coerce_memory_phase(phase)
         if self.agentic_mode_enabled and self.agentic_router:
-            decision = self.agentic_router.decide(
-                meta={"prompt": prompt[:100]},  # Sample for task detection
-                phase=phase_enum,
-                token_pressure=0.0,
-            )
-
+            decision = self._route_retrieval(prompt, phase_enum)
             if decision:
-                LOGGER.debug(f"Router selected: {decision.selected_profile}")
+                LOGGER.debug("Router selected: %s", decision.get("profile"))
+
+        overrides = (
+            decision.get("overrides")
+            if decision and decision.get("applied") and isinstance(decision.get("overrides"), dict)
+            else None
+        )
 
         final_top_k = top_k
-        if final_top_k is None and decision and decision.overrides.top_k:
-            final_top_k = decision.overrides.top_k
+        if final_top_k is None and overrides and overrides.get("top_k"):
+            final_top_k = overrides["top_k"]
         if final_top_k is None:
             final_top_k = self.config.get("dml_top_k", DEFAULT_DML_TOP_K)
         final_top_k = max(1, min(MAX_RETRIEVAL_TOP_K, self._resolve_dml_top_k(final_top_k)))
 
         final_kinds = kinds
-        if final_kinds is None and decision and decision.overrides.allowed_kinds:
-            final_kinds = decision.overrides.allowed_kinds
+        if final_kinds is None and overrides and overrides.get("allowed_kinds"):
+            final_kinds = overrides["allowed_kinds"]
         if final_kinds is None and phase_enum in {MemoryPhase.EXECUTE, MemoryPhase.DEBUG}:
             final_kinds = ["action", "observation", "error"]
 
@@ -2591,12 +2990,28 @@ class DMLAdapter:
         if query_embedding is None:
             query_embedding = self._embed_query(prompt)
         scoped = any(value is not None for value in request.scope)
+
+        # F7: the router's similarity threshold is applied per-request and passed
+        # through as a per-call override. The store attribute is never mutated,
+        # so concurrent requests with different router profiles cannot race.
+        threshold_override = overrides.get("similarity_threshold") if overrides else None
+        if threshold_override is not None:
+            threshold_override = float(max(-1.0, min(1.0, threshold_override)))
+
+        # F1: promotion gating runs *before* top-k truncation. When a promotion
+        # pipeline governs retrieval, over-fetch every above-threshold candidate
+        # (bounded by store capacity and the similarity floor), drop the gated
+        # records, then truncate — so a gated scratch record can never consume a
+        # slot an eligible verified record should fill.
+        gate_active = getattr(self, "agentic_promotion", None) is not None
         if scoped:
             items = select_scoped_context(
                 retrieve_filtered=self.store.retrieve_filtered,
                 recent_candidates=self.store.items,
                 query_embedding=query_embedding,
                 request=request,
+                similarity_threshold=threshold_override,
+                overfetch=gate_active,
             )
         else:
             items = self._retrieve_items(
@@ -2605,6 +3020,8 @@ class DMLAdapter:
                 phase=request.phase,
                 kinds=list(request.kinds) if request.kinds is not None else None,
                 include_quarantined=include_quarantined,
+                similarity_threshold=threshold_override,
+                overfetch=gate_active,
             )
             if not items:
                 items = self._recent_context_items(
@@ -2617,6 +3034,50 @@ class DMLAdapter:
                     top_k=final_top_k,
                     include_quarantined=include_quarantined,
                     as_of=effective_time,
+                )
+
+        # F1: promotion-state gating. Unverified scratch and failed-outcome
+        # entries are excluded by default; include_scratch/include_failed are
+        # operator-inspection opt-ins. Gating precedes truncation, so removed
+        # records never starve an eligible lower-ranked candidate.
+        gated_ids: List[str] = []
+        if gate_active:
+            gated: List[MemoryItem] = []
+            for item in items:
+                if self._promotion_gate(
+                    item, include_scratch=include_scratch, include_failed=include_failed
+                ):
+                    gated.append(item)
+                else:
+                    gated_ids.append(str(item.id))
+            items = gated
+            items = items[:final_top_k]
+
+        # F5: degraded lattice results fail over to the RAG archive, but only
+        # when a multi_rag store is actually configured (fail-closed default).
+        drilldown_report: Optional[Dict[str, Any]] = None
+        if self._drilldown_eligible():
+            degradation_reason: Optional[str] = None
+            if not items:
+                degradation_reason = "empty_result"
+            else:
+                best_fidelity = max(float(item.fidelity) for item in items)
+                fidelity_floor = float(self.config.get("dml.drilldown_fidelity_floor", 0.3))
+                if best_fidelity < fidelity_floor:
+                    degradation_reason = f"low_fidelity:{best_fidelity}"
+            if degradation_reason is not None:
+                drilldown_scope = {
+                    key: value
+                    for key, value in {
+                        "tenant_id": tenant_id,
+                        "client_id": client_id,
+                        "session_id": session_id,
+                        "instance_id": instance_id,
+                    }.items()
+                    if value is not None
+                }
+                drilldown_report = self.rag_store.drill_down(
+                    prompt, drilldown_scope, degradation_reason, top_k=final_top_k
                 )
 
         ledger_item = self._survival_ledger_for_scope(
@@ -2645,6 +3106,23 @@ class DMLAdapter:
                 else ""
             )
         entries, context, tokens_used = self._compact_context_items(items, prefix=personality_block)
+
+        # M15 Track B: receipt this dispatch's served set into the store's
+        # access journal — the receipted dispatch record that is the only
+        # authorization input to access-gated compaction. Recording is
+        # observability; the gate binds only when declared on the store.
+        self.store.record_dispatch_access(
+            [int(item.id) for item in items], via=ACCESS_VIA_SERVED)
+
+        # F7: the router's token budget binds the actual context returned.
+        budget_report: Optional[Dict[str, Any]] = None
+        apply_budget = getattr(self.agentic_router, "apply_budget", None)
+        if decision is not None and callable(apply_budget):
+            budget_report = apply_budget(context, decision)
+            if budget_report.get("truncated"):
+                context = budget_report["text"]
+                tokens_used = int(budget_report["returned_tokens"])
+
         latency_ms = int((time.perf_counter() - start) * 1000.0)
 
         scope = {"tenant_id": tenant_id, "client_id": client_id, "session_id": session_id, "instance_id": instance_id}
@@ -2660,6 +3138,27 @@ class DMLAdapter:
             survival_ledger_included=ledger_included,
             personality_overlay=personality_overlay, latency_ms=latency_ms,
         )
+
+        # M11 wave-2 report fields: router decision + budget counter (F7),
+        # promotion-gate evidence (F1), serving levels (F3), RAG drill-down
+        # failover (F5), and the cost ledger (F8). They are attached on the
+        # agentic path only; the legacy report shape is unchanged.
+        if self.agentic_mode_enabled:
+            report["router_decision"] = copy.deepcopy(decision)
+            report["budget"] = budget_report
+            report["promotion_gate"] = {
+                "enabled": getattr(self, "agentic_promotion", None) is not None,
+                "include_scratch": include_scratch,
+                "include_failed": include_failed,
+                "gated_ids": gated_ids,
+            }
+            report["serving"] = serving_level_report(items)
+            report["drilldown"] = drilldown_report
+            report["cost"] = self._cost_report(entries, items, tokens_used, drilldown_report)
+        elif drilldown_report is not None:
+            # Failover evidence is always reported when it fired (F5), even
+            # for non-agentic callers whose report shape is otherwise legacy.
+            report["drilldown"] = drilldown_report
 
         if self.metrics_enabled:
             record_retrieval("context", latency_ms=latency_ms)
@@ -3003,8 +3502,12 @@ class DMLAdapter:
             as_of=effective_time,
             include_quarantined=include_quarantined,
         )
+        # F2: the recent-fallback candidate set applies the same stale-summary
+        # filter as the semantic paths, so a corrected source's stale gist can
+        # never surface through the store.items()-based recent path.
+        candidates = self.store.servable_items()
         return recent_context_items(
-            self.store.items(), request=request, require_unscoped=require_unscoped,
+            candidates, request=request, require_unscoped=require_unscoped,
         )
 
     def _format_ltm_entries(self, items: List[MemoryStore.MemoryItem]) -> str:
@@ -3176,21 +3679,40 @@ class DMLAdapter:
         phase: Optional[str] = None,
         kinds: Optional[List[str]] = None,
         include_quarantined: bool = False,
+        similarity_threshold: Optional[float] = None,
+        overfetch: bool = False,
     ) -> List[MemoryStore.MemoryItem]:
-        """Retrieve items with phase-aware filtering."""
+        """Retrieve items with phase-aware filtering.
+
+        ``similarity_threshold`` is passed through to the store as a per-call
+        override (never mutating the store attribute), so concurrent requests
+        with different router profiles cannot race. When ``overfetch`` is true
+        the semantic/literal reads return every above-threshold candidate
+        (bounded by store capacity and the similarity floor) so the caller can
+        apply promotion gating *before* top-k truncation and re-fill gated slots.
+        """
         self._require_legacy_retrieval()
         limit = self._resolve_dml_top_k(top_k)
+        fetch_limit: Optional[int] = limit
+        if overfetch:
+            fetch_limit = None
         prompt_embedding = self._embed_query(prompt)
-        semantic_items = self.store.retrieve(prompt_embedding, top_k=limit)
+        semantic_items = self.store.retrieve(
+            prompt_embedding, top_k=fetch_limit, similarity_threshold=similarity_threshold
+        )
         literal_items: List[MemoryStore.MemoryItem] = []
         with contextlib.suppress(Exception):
+            # F2: the literal candidate set applies the same stale-summary
+            # filter as the semantic path, so a corrected source's stale gist
+            # can never surface through a literal match.
+            literal_source = self.store.servable_items()
             literal_items = [
                 result.item
                 for result in self.literal_retriever.retrieve(
                     prompt,
-                    self.store.items(),
+                    literal_source,
                     prompt_embedding,
-                    top_k=limit,
+                    top_k=fetch_limit,
                 )
                 if result.literal_score > 0.0
             ]
@@ -3206,7 +3728,7 @@ class DMLAdapter:
                 continue
             seen_ids.add(item_id)
             items.append(item)
-            if len(items) >= limit:
+            if not overfetch and len(items) >= limit:
                 break
         items = self._filter_retrievable_items(items, include_quarantined=include_quarantined)
 

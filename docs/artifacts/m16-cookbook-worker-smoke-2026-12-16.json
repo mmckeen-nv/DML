@@ -1,0 +1,321 @@
+{
+  "probe": "m16-track-b-cookbook-worker-smoke",
+  "charter_amendment": "amendment-1 (reinforcing, advisory; merge consolidation) + amendment-2 (first-class Gotchas, domain-organized)",
+  "probed_at": "2026-12-16T20:06:26-0700",
+  "endpoint": "http://192.168.50.133:8000/v1",
+  "model": "qwen3-4b",
+  "temperature": 0.0,
+  "canonical_strings": {
+    "command": "ruff check dml_core/daystrom_dml/services/m12_metering.py",
+    "path": "/Users/markmckeen/dev/DML-test-run/DML/docs/artifacts",
+    "pytest_command": "pytest dml_core/tests/test_m12_metering.py -q"
+  },
+  "leg1": {
+    "events": [
+      {
+        "text": "Tool cookbook event: terminal outcome=success. Action: command=ruff check dml_core/daystrom_dml/services/m12_metering.py. Result: All checks passed! (exit 0, 1.4s). Reuse when a future related task needs the same tool/action pattern.",
+        "timestamp": "2026-12-16T10:00:01-07:00",
+        "meta": {
+          "source": "hermes-tool-result-hook",
+          "phase": "tool-result",
+          "provider": "daystrom_dml",
+          "memory_class": "tool_cookbook_event",
+          "tool_name": "terminal",
+          "tool_outcome": "success",
+          "tool_success": true,
+          "tool_blocked": false,
+          "tool_duration_seconds": 1.42,
+          "summary_source": "hermes_daystrom_tool_cookbook_v1"
+        }
+      },
+      {
+        "text": "Tool cookbook event: terminal outcome=failure. Action: command=pytest dml_core/tests/test_m12_metering.py -q. Result: FAILED test_ledger_unknown_usage - assert ledger['maintenance']['input_tokens'] is None (ran from wrong cwd; dml_core/tests is not importable from repo root without the package on sys.path). Remember this failure mode before retrying related tool use.",
+        "timestamp": "2026-12-16T10:00:07-07:00",
+        "meta": {
+          "source": "hermes-tool-result-hook",
+          "phase": "tool-result",
+          "provider": "daystrom_dml",
+          "memory_class": "tool_cookbook_event",
+          "tool_name": "terminal",
+          "tool_outcome": "failure",
+          "tool_success": false,
+          "tool_blocked": false,
+          "tool_duration_seconds": 6.31,
+          "summary_source": "hermes_daystrom_tool_cookbook_v1"
+        }
+      },
+      {
+        "text": "Tool cookbook event: terminal outcome=blocked. Action: command=rm -rf /Users/markmckeen/dev/DML-test-run/DML/docs/artifacts. Result: blocked by policy: destructive recursive delete under a tracked docs/artifacts path requires explicit approval; the call was never executed. Remember this blocked path before retrying related tool use.",
+        "timestamp": "2026-12-16T10:00:12-07:00",
+        "meta": {
+          "source": "hermes-tool-result-hook",
+          "phase": "tool-result",
+          "provider": "daystrom_dml",
+          "memory_class": "tool_cookbook_event",
+          "tool_name": "terminal",
+          "tool_outcome": "blocked",
+          "tool_success": false,
+          "tool_blocked": true,
+          "tool_duration_seconds": 0.02,
+          "summary_source": "hermes_daystrom_tool_cookbook_v1"
+        }
+      }
+    ],
+    "worker_result": {
+      "ok": true,
+      "distilled": true,
+      "dry_run": true,
+      "backend": "openai",
+      "model": "qwen3-4b",
+      "prompt_template_sha256": "c7a329969d1e412af52e5fee38925aa0e729f41b428baec390307e4bfcc60601",
+      "task_family": "mixed:2428d90c4706",
+      "distillation_mode": "fresh",
+      "supersedes_recipe_ids": [],
+      "confidence": 0.5,
+      "reuse_count": 0,
+      "consolidation_count": 0,
+      "usage": {
+        "input_tokens": 635,
+        "output_tokens": 303,
+        "usage_source": "consumer"
+      },
+      "metering": {
+        "schema_version": "dml.m16.cookbook-distillation-usage.v1",
+        "recorded_at": 1797476783,
+        "bucket": "maintenance",
+        "phase": "cookbook-distillation",
+        "ok": true,
+        "dry_run": true,
+        "backend": "openai",
+        "model_id": "qwen3-4b",
+        "prompt_template_sha256": "c7a329969d1e412af52e5fee38925aa0e729f41b428baec390307e4bfcc60601",
+        "input_tokens": 635,
+        "output_tokens": 303,
+        "usage_source": "consumer",
+        "event_count": 3,
+        "source_event_ids": [
+          "05c7a663408edcb4",
+          "ce3537d23acffff0",
+          "a12fea18ed930c9d"
+        ],
+        "task_family": "mixed:2428d90c4706",
+        "distillation_mode": "fresh"
+      },
+      "event_count": 3,
+      "source_event_ids": [
+        "05c7a663408edcb4",
+        "ce3537d23acffff0",
+        "a12fea18ed930c9d"
+      ],
+      "cookbook": "# Tool Cookbook\n\n## Domain / Application  \nDaystrom DML (dml_core/daystrom_dml/services/m12_metering.py, dml_core/tests/test_m12_metering.py)\n\n## Worked  \n`ruff check dml_core/daystrom_dml/services/m12_metering.py`\n\n## Gotchas  \n- `pytest dml_core/tests/test_m12_metering.py -q` failed due to `ran from wrong cwd; dml_core/tests is not importable from repo root without the package on sys.path`.  \n- `rm -rf /Users/markmckeen/dev/DML-test-run/DML/docs/artifacts` was blocked by policy: destructive recursive delete under a tracked docs/artifacts path requires explicit approval. The call was never executed.\n\n## Reuse Next Time  \n- Use `ruff check` on Python files in `dml_core/daystrom_dml/services/` when validating code quality.  \n- When running `pytest` on test files, ensure the working directory is set to the repo root and the package is installed in `sys.path` to avoid import errors.  \n- Avoid destructive deletes on tracked paths like `docs/artifacts` without explicit approval. If deletion is required, request explicit policy override.\n\n## Evidence Event IDs  \n05c7a663408edcb4, ce3537d23acffff0, a12fea18ed930c9d",
+      "cookbook_preview": "# Tool Cookbook\n\n## Domain / Application  \nDaystrom DML (dml_core/daystrom_dml/services/m12_metering.py, dml_core/tests/test_m12_metering.py)\n\n## Worked  \n`ruff check dml_core/daystrom_dml/services/m12_metering.py`\n\n## Gotchas  \n- `pytest dml_core/tests/test_m12_metering.py -q` failed due to `ran from wrong cwd; dml_core/tests is not importable from repo root without the package on sys.path`.  \n- `rm -rf /Users/markmckeen/dev/DML-test-run/DML/docs/artifacts` was blocked by policy: destructive recursive delete under a tracked docs/artifacts path requires explicit approval. The call was never executed.\n\n## Reuse Next Time  \n- Use `ruff check` on Python files in `dml_core/daystrom_dml/services/` when validating code quality.  \n- When running `pytest` on test files, ensure the working directory is set to the repo root and the package is installed in `sys.path` to avoid import errors.  \n- Avoid destructive deletes on tracked paths like `docs/artifacts` without explicit approval. If deletion"
+    },
+    "recipe_verbatim": "# Tool Cookbook\n\n## Domain / Application  \nDaystrom DML (dml_core/daystrom_dml/services/m12_metering.py, dml_core/tests/test_m12_metering.py)\n\n## Worked  \n`ruff check dml_core/daystrom_dml/services/m12_metering.py`\n\n## Gotchas  \n- `pytest dml_core/tests/test_m12_metering.py -q` failed due to `ran from wrong cwd; dml_core/tests is not importable from repo root without the package on sys.path`.  \n- `rm -rf /Users/markmckeen/dev/DML-test-run/DML/docs/artifacts` was blocked by policy: destructive recursive delete under a tracked docs/artifacts path requires explicit approval. The call was never executed.\n\n## Reuse Next Time  \n- Use `ruff check` on Python files in `dml_core/daystrom_dml/services/` when validating code quality.  \n- When running `pytest` on test files, ensure the working directory is set to the repo root and the package is installed in `sys.path` to avoid import errors.  \n- Avoid destructive deletes on tracked paths like `docs/artifacts` without explicit approval. If deletion is required, request explicit policy override.\n\n## Evidence Event IDs  \n05c7a663408edcb4, ce3537d23acffff0, a12fea18ed930c9d",
+    "wall_seconds": 2.093
+  },
+  "leg2": {
+    "events": [
+      {
+        "text": "Tool cookbook event: terminal outcome=success. Action: command=pytest dml_core/tests/test_m12_metering.py -q. Result: 14 passed in 3.2s (run from dml_core/ with the package importable). Reuse when a future related task needs the same tool/action pattern.",
+        "timestamp": "2026-12-16T11:00:01-07:00",
+        "meta": {
+          "source": "hermes-tool-result-hook",
+          "phase": "tool-result",
+          "provider": "daystrom_dml",
+          "memory_class": "tool_cookbook_event",
+          "tool_name": "terminal",
+          "tool_outcome": "success",
+          "tool_success": true,
+          "tool_blocked": false,
+          "tool_duration_seconds": 3.21,
+          "summary_source": "hermes_daystrom_tool_cookbook_v1"
+        }
+      },
+      {
+        "text": "Tool cookbook event: terminal outcome=failure. Action: command=ruff check dml_core/daystrom_dml/services/m12_metering.py --statistics. Result: exit 2: error: unexpected argument '--statistics' found (ruff 0.1.9 does not support it). Remember this failure mode before retrying related tool use.",
+        "timestamp": "2026-12-16T11:00:05-07:00",
+        "meta": {
+          "source": "hermes-tool-result-hook",
+          "phase": "tool-result",
+          "provider": "daystrom_dml",
+          "memory_class": "tool_cookbook_event",
+          "tool_name": "terminal",
+          "tool_outcome": "failure",
+          "tool_success": false,
+          "tool_blocked": false,
+          "tool_duration_seconds": 0.64,
+          "summary_source": "hermes_daystrom_tool_cookbook_v1"
+        }
+      },
+      {
+        "text": "Tool cookbook event: terminal outcome=blocked. Action: command=rm -rf /Users/markmckeen/dev/DML-test-run/DML/docs/artifacts/staging. Result: blocked by policy: destructive recursive delete under a tracked docs/artifacts path requires explicit approval; the call was never executed. Remember this blocked path before retrying related tool use.",
+        "timestamp": "2026-12-16T11:00:09-07:00",
+        "meta": {
+          "source": "hermes-tool-result-hook",
+          "phase": "tool-result",
+          "provider": "daystrom_dml",
+          "memory_class": "tool_cookbook_event",
+          "tool_name": "terminal",
+          "tool_outcome": "blocked",
+          "tool_success": false,
+          "tool_blocked": true,
+          "tool_duration_seconds": 0.02,
+          "summary_source": "hermes_daystrom_tool_cookbook_v1"
+        }
+      }
+    ],
+    "worker_result": {
+      "ok": true,
+      "distilled": true,
+      "dry_run": true,
+      "backend": "openai",
+      "model": "qwen3-4b",
+      "prompt_template_sha256": "e6a010972054627f12f75f395f9a8e6816bf76ec6a0c373e5365c244435f39d4",
+      "task_family": "mixed:2428d90c4706",
+      "distillation_mode": "merge",
+      "supersedes_recipe_ids": [
+        "3d254c945da6ff17"
+      ],
+      "confidence": 0.6,
+      "reuse_count": 0,
+      "consolidation_count": 1,
+      "usage": {
+        "input_tokens": 1030,
+        "output_tokens": 472,
+        "usage_source": "consumer"
+      },
+      "metering": {
+        "schema_version": "dml.m16.cookbook-distillation-usage.v1",
+        "recorded_at": 1797476786,
+        "bucket": "maintenance",
+        "phase": "cookbook-distillation",
+        "ok": true,
+        "dry_run": true,
+        "backend": "openai",
+        "model_id": "qwen3-4b",
+        "prompt_template_sha256": "e6a010972054627f12f75f395f9a8e6816bf76ec6a0c373e5365c244435f39d4",
+        "input_tokens": 1030,
+        "output_tokens": 472,
+        "usage_source": "consumer",
+        "event_count": 3,
+        "source_event_ids": [
+          "fb96d3ece9f24fc8",
+          "69d91398b4ba422f",
+          "3c50548c2701add3"
+        ],
+        "task_family": "mixed:2428d90c4706",
+        "distillation_mode": "merge"
+      },
+      "event_count": 3,
+      "source_event_ids": [
+        "05c7a663408edcb4",
+        "ce3537d23acffff0",
+        "a12fea18ed930c9d",
+        "fb96d3ece9f24fc8",
+        "69d91398b4ba422f",
+        "3c50548c2701add3"
+      ],
+      "cookbook": "# Tool Cookbook\n\n## Domain / Application  \nDaystrom DML (dml_core/daystrom_dml/services/m12_metering.py, dml_core/tests/test_m12_metering.py)\n\n## Worked  \n`ruff check dml_core/daystrom_dml/services/m12_metering.py`  \n`pytest dml_core/tests/test_m12_metering.py -q` (14 passed in 3.2s, run from dml_core/ with package importable)\n\n## Gotchas  \n- `pytest dml_core/tests/test_m12_metering.py -q` failed due to `ran from wrong cwd; dml_core/tests is not importable from repo root without the package on sys.path`.  \n- `ruff check dml_core/daystrom_dml/services/m12_metering.py --statistics` failed with exit 2: error: unexpected argument '--statistics' found (ruff 0.1.9 does not support it).  \n- `rm -rf /Users/markmckeen/dev/DML-test-run/DML/docs/artifacts/staging` was blocked by policy: destructive recursive delete under a tracked docs/artifacts path requires explicit approval; the call was never executed.\n\n## Reuse Next Time  \n- Use `ruff check` on Python files in `dml_core/daystrom_dml/services/` when validating code quality.  \n- When running `pytest` on test files, ensure the working directory is set to the repo root and the package is installed in `sys.path` to avoid import errors.  \n- Avoid destructive deletes on tracked paths like `docs/artifacts` without explicit approval. If deletion is required, request explicit policy override.  \n- Do not use `--statistics` flag with `ruff check` in ruff 0.1.9; it is not supported.\n\n## Evidence Event IDs  \n05c7a663408edcb4, ce3537d23acffff0, a12fea18ed930c9d, fb96d3ece9f24fc8, 69d91398b4ba422f, 3c50548c2701add3",
+      "cookbook_preview": "# Tool Cookbook\n\n## Domain / Application  \nDaystrom DML (dml_core/daystrom_dml/services/m12_metering.py, dml_core/tests/test_m12_metering.py)\n\n## Worked  \n`ruff check dml_core/daystrom_dml/services/m12_metering.py`  \n`pytest dml_core/tests/test_m12_metering.py -q` (14 passed in 3.2s, run from dml_core/ with package importable)\n\n## Gotchas  \n- `pytest dml_core/tests/test_m12_metering.py -q` failed due to `ran from wrong cwd; dml_core/tests is not importable from repo root without the package on sys.path`.  \n- `ruff check dml_core/daystrom_dml/services/m12_metering.py --statistics` failed with exit 2: error: unexpected argument '--statistics' found (ruff 0.1.9 does not support it).  \n- `rm -rf /Users/markmckeen/dev/DML-test-run/DML/docs/artifacts/staging` was blocked by policy: destructive recursive delete under a tracked docs/artifacts path requires explicit approval; the call was never executed.\n\n## Reuse Next Time  \n- Use `ruff check` on Python files in `dml_core/daystrom_dml/services"
+    },
+    "recipe_verbatim": "# Tool Cookbook\n\n## Domain / Application  \nDaystrom DML (dml_core/daystrom_dml/services/m12_metering.py, dml_core/tests/test_m12_metering.py)\n\n## Worked  \n`ruff check dml_core/daystrom_dml/services/m12_metering.py`  \n`pytest dml_core/tests/test_m12_metering.py -q` (14 passed in 3.2s, run from dml_core/ with package importable)\n\n## Gotchas  \n- `pytest dml_core/tests/test_m12_metering.py -q` failed due to `ran from wrong cwd; dml_core/tests is not importable from repo root without the package on sys.path`.  \n- `ruff check dml_core/daystrom_dml/services/m12_metering.py --statistics` failed with exit 2: error: unexpected argument '--statistics' found (ruff 0.1.9 does not support it).  \n- `rm -rf /Users/markmckeen/dev/DML-test-run/DML/docs/artifacts/staging` was blocked by policy: destructive recursive delete under a tracked docs/artifacts path requires explicit approval; the call was never executed.\n\n## Reuse Next Time  \n- Use `ruff check` on Python files in `dml_core/daystrom_dml/services/` when validating code quality.  \n- When running `pytest` on test files, ensure the working directory is set to the repo root and the package is installed in `sys.path` to avoid import errors.  \n- Avoid destructive deletes on tracked paths like `docs/artifacts` without explicit approval. If deletion is required, request explicit policy override.  \n- Do not use `--statistics` flag with `ruff check` in ruff 0.1.9; it is not supported.\n\n## Evidence Event IDs  \n05c7a663408edcb4, ce3537d23acffff0, a12fea18ed930c9d, fb96d3ece9f24fc8, 69d91398b4ba422f, 3c50548c2701add3",
+    "wall_seconds": 3.247
+  },
+  "leg3_noop_result": {
+    "ok": true,
+    "distilled": false,
+    "reason": "not_enough_events",
+    "pending_events": 0
+  },
+  "active_recipe_count": 1,
+  "checks": {
+    "leg1_mode_fresh": true,
+    "leg1_command_verbatim": true,
+    "leg1_path_verbatim": true,
+    "leg1_pytest_command_verbatim": true,
+    "leg1_has_recipe_sections": true,
+    "leg1_success_in_worked": true,
+    "leg1_failure_in_gotchas": true,
+    "leg1_blocked_in_gotchas": true,
+    "leg1_confidence_initial": true,
+    "leg2_mode_merge": true,
+    "leg2_same_family": true,
+    "leg2_supersedes_base": true,
+    "leg2_confidence_incremented": true,
+    "leg2_command_verbatim": true,
+    "leg2_path_verbatim": true,
+    "leg2_pytest_command_verbatim": true,
+    "leg2_new_failure_in_gotchas": true,
+    "leg2_source_ids_union": true,
+    "no_fork_single_active_recipe": true,
+    "redistillation_is_noop": true
+  },
+  "all_checks_passed": true,
+  "metering_rows": [
+    {
+      "backend": "openai",
+      "bucket": "maintenance",
+      "distillation_mode": "fresh",
+      "dry_run": true,
+      "event_count": 3,
+      "input_tokens": 635,
+      "model_id": "qwen3-4b",
+      "ok": true,
+      "output_tokens": 303,
+      "phase": "cookbook-distillation",
+      "prompt_template_sha256": "c7a329969d1e412af52e5fee38925aa0e729f41b428baec390307e4bfcc60601",
+      "recorded_at": 1797476783,
+      "schema_version": "dml.m16.cookbook-distillation-usage.v1",
+      "source_event_ids": [
+        "05c7a663408edcb4",
+        "ce3537d23acffff0",
+        "a12fea18ed930c9d"
+      ],
+      "task_family": "mixed:2428d90c4706",
+      "usage_source": "consumer"
+    },
+    {
+      "backend": "openai",
+      "bucket": "maintenance",
+      "distillation_mode": "merge",
+      "dry_run": true,
+      "event_count": 3,
+      "input_tokens": 1030,
+      "model_id": "qwen3-4b",
+      "ok": true,
+      "output_tokens": 472,
+      "phase": "cookbook-distillation",
+      "prompt_template_sha256": "e6a010972054627f12f75f395f9a8e6816bf76ec6a0c373e5365c244435f39d4",
+      "recorded_at": 1797476786,
+      "schema_version": "dml.m16.cookbook-distillation-usage.v1",
+      "source_event_ids": [
+        "fb96d3ece9f24fc8",
+        "69d91398b4ba422f",
+        "3c50548c2701add3"
+      ],
+      "task_family": "mixed:2428d90c4706",
+      "usage_source": "consumer"
+    }
+  ],
+  "lifecycle_ledger": {
+    "maintenance": {
+      "failed_calls": 0,
+      "input_tokens": 1665,
+      "known_input_tokens": 1665,
+      "known_output_tokens": 775,
+      "output_tokens": 775,
+      "summarizer_calls": 2,
+      "unknown_usage_calls": 0
+    },
+    "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+    "write": {
+      "failed_calls": 0,
+      "input_tokens": 0,
+      "known_input_tokens": 0,
+      "known_output_tokens": 0,
+      "output_tokens": 0,
+      "summarizer_calls": 0,
+      "unknown_usage_calls": 0
+    }
+  }
+}

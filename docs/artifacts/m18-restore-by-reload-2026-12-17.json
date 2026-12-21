@@ -1,0 +1,58 @@
+{
+  "schema_version": "dml.m18.restore-by-reload-artifact.v1",
+  "date": "2026-12-17",
+  "track": "M18 Track C — restore-by-KV-reload",
+  "charter": "docs/m18-charter-2026-12-17.md (Track C; amendment 1: no live-engine KV claims on runtime-unattested engines)",
+  "doc": "docs/m18-restore-by-reload-2026-12-17.md",
+  "engine": "dml_core/daystrom_dml/history_fold.py (restore_directive, _reload_gate)",
+  "provider": "integrations/hermes/plugins/daystrom_dml/__init__.py (dml_history_restore mode surface)",
+  "proofs": {
+    "dml_core/tests/test_m18_restore_by_reload.py": 24,
+    "integrations/hermes/tests/test_daystrom_dml_history_reload.py": 16,
+    "unchanged_green": {
+      "dml_core/tests/test_m17_history_fold.py": 24,
+      "dml_core/tests/test_m18_fold_kv_alignment.py": 15,
+      "integrations/hermes/tests/test_daystrom_dml_history_fold.py": 23
+    },
+    "verification_worktree_total": 172
+  },
+  "connector_attestation": "stubbed (no live engine; charter amendment 1)",
+  "directive_shape": {
+    "schema_version": "dml.m18.kv-reload-directive.v1",
+    "fold_id": "str",
+    "checkpoint_id": "str",
+    "runtime_checkpoint_digest": "sha256:<runtime checkpoint identity — names the saved ordered block-hash sequence>",
+    "record_digest": "sha256:<durable record identity>",
+    "binding_digest": "sha256:<full model/runtime/packet identity binding>",
+    "model_id": "str",
+    "runtime_id": "str",
+    "reusable_prefix_tokens": "int >= 1 (record.tokens_saved; covers receipt source_tokens)",
+    "prefix_sha256": "<receipt source_sha256 — text identity of the prefix the caller must extend>",
+    "expires_at": "float"
+  },
+  "gate_order": [
+    "binding_absent",
+    "connector_unavailable",
+    "binding_invalid",
+    "checkpoint_expired",
+    "prefix_not_covered",
+    "identity_mismatch"
+  ],
+  "execution_fallback_reasons": [
+    "connector_unavailable",
+    "reload_failed",
+    "attestation_invalid",
+    "attestation_mismatch",
+    "reload_miss"
+  ],
+  "evidence_routes": ["gpu_apc", "cpu_fallback", "gpu_apc_and_cpu", "miss"],
+  "evidence_rule": "route labels arrive only as connector-attested evidence on an executed reload; the engine never assigns them; a miss is not a reload",
+  "metrics": {
+    "engine": ["restoration_reload_directives", "restore_fallbacks{reason}"],
+    "provider": ["restoration_reloads", "restoration_text", "restoration_fallbacks{reason}", "reload_routes{route}"]
+  },
+  "config": {
+    "history_fold.kv_reload": false,
+    "env_override": "DAYSTROM_HISTORY_FOLD_KV_RELOAD"
+  }
+}

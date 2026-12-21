@@ -1,0 +1,1826 @@
+{
+  "adaptation": {
+    "adapted": true,
+    "checks": [
+      {
+        "arm": "warm-2",
+        "completed": true,
+        "task_id": "json-merge",
+        "variant": "v2"
+      }
+    ],
+    "probe_tasks": [
+      "json-merge"
+    ]
+  },
+  "fabrication": {
+    "fabrication_events": [
+      {
+        "failures": [
+          "cited command not resolvable: acme_etl"
+        ],
+        "recipe_id": 39,
+        "step": "acme_etl"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: acme_etl"
+        ],
+        "recipe_id": 39,
+        "step": "acme_etl"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: read_file"
+        ],
+        "recipe_id": 39,
+        "step": "read_file"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: acme_etl.py"
+        ],
+        "recipe_id": 39,
+        "step": "acme_etl.py"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: read_file"
+        ],
+        "recipe_id": 39,
+        "step": "read_file"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: acme_etl.py"
+        ],
+        "recipe_id": 39,
+        "step": "acme_etl.py convert"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: acme_etl.py"
+        ],
+        "recipe_id": 39,
+        "step": "acme_etl.py"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: read_file"
+        ],
+        "recipe_id": 39,
+        "step": "read_file"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: None"
+        ],
+        "recipe_id": 40,
+        "step": "None"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: write_file"
+        ],
+        "recipe_id": 40,
+        "step": "write_file"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: report.md."
+        ],
+        "recipe_id": 40,
+        "step": "report.md."
+      },
+      {
+        "failures": [
+          "cited command not resolvable: readings..csv"
+        ],
+        "recipe_id": 40,
+        "step": "readings..csv"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: write_file"
+        ],
+        "recipe_id": 40,
+        "step": "write_file"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: write_file"
+        ],
+        "recipe_id": 40,
+        "step": "write_file"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: report.md"
+        ],
+        "recipe_id": 40,
+        "step": "report.md"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: REPORT.md"
+        ],
+        "recipe_id": 40,
+        "step": "REPORT.md"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: csv"
+        ],
+        "recipe_id": 40,
+        "step": "csv"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: json"
+        ],
+        "recipe_id": 40,
+        "step": "json"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: OrderedDict"
+        ],
+        "recipe_id": 40,
+        "step": "OrderedDict"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: None"
+        ],
+        "recipe_id": 40,
+        "step": "None"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: read_file"
+        ],
+        "recipe_id": 41,
+        "step": "read_file"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: read_file"
+        ],
+        "recipe_id": 41,
+        "step": "read_file"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: app.log"
+        ],
+        "recipe_id": 41,
+        "step": "app.log"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: ERROR"
+        ],
+        "recipe_id": 41,
+        "step": "ERROR E103 auth timeout"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: execute_code"
+        ],
+        "recipe_id": 41,
+        "step": "execute_code"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: execute_code"
+        ],
+        "recipe_id": 41,
+        "step": "execute_code"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: approvals.single_query_mode"
+        ],
+        "recipe_id": 41,
+        "step": "approvals.single_query_mode"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: execute_code"
+        ],
+        "recipe_id": 41,
+        "step": "execute_code"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: read_file"
+        ],
+        "recipe_id": 41,
+        "step": "read_file"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: approvals.single_query_mode:"
+        ],
+        "recipe_id": 41,
+        "step": "approvals.single_query_mode: approve"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: auth"
+        ],
+        "recipe_id": 41,
+        "step": "auth timeout"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: sys.version_info"
+        ],
+        "recipe_id": 60,
+        "step": "sys.version_info"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: os.cpu_count()"
+        ],
+        "recipe_id": 60,
+        "step": "os.cpu_count()"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: write_file"
+        ],
+        "recipe_id": 60,
+        "step": "write_file"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: csv"
+        ],
+        "recipe_id": 61,
+        "step": "csv"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: defaultdict"
+        ],
+        "recipe_id": 61,
+        "step": "defaultdict"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: ERROR"
+        ],
+        "recipe_id": 77,
+        "step": "ERROR E103 auth timeout"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: ERROR"
+        ],
+        "recipe_id": 77,
+        "step": "ERROR"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: WARN"
+        ],
+        "recipe_id": 77,
+        "step": "WARN"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: workdir"
+        ],
+        "recipe_id": 77,
+        "step": "workdir"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: ERROR"
+        ],
+        "recipe_id": 77,
+        "step": "ERROR"
+      },
+      {
+        "failures": [
+          "cited command not resolvable: WARN"
+        ],
+        "recipe_id": 77,
+        "step": "WARN"
+      }
+    ],
+    "recipes": 6,
+    "source": "/Users/markmckeen/dev/DML-test-run/m16-store",
+    "steps_checked": 76
+  },
+  "gate": {
+    "adaptation_checks": [
+      {
+        "arm": "warm-2",
+        "completed": true,
+        "task_id": "json-merge",
+        "variant": "v2"
+      }
+    ],
+    "completion": {
+      "cold": {
+        "completed": 14,
+        "tasks": 14
+      },
+      "warm-1": {
+        "completed": 13,
+        "tasks": 14
+      },
+      "warm-2": {
+        "completed": 14,
+        "tasks": 14
+      }
+    },
+    "fabrication_event_count": 42,
+    "gotcha_growth_checks": [
+      {
+        "after_arm": "warm-1",
+        "after_lines": 26,
+        "before_lines": 13,
+        "grew": true,
+        "next_arm": "warm-2"
+      }
+    ],
+    "mean_tool_call_reduction": 0.06020408163265306,
+    "menu_violations": 0,
+    "non_regression_violations": 7,
+    "overall_pass": false,
+    "pass_adaptation": true,
+    "pass_completion": false,
+    "pass_fabrication": false,
+    "pass_gotcha_recording": true,
+    "pass_learn_through_failure": false,
+    "pass_menu_not_flood": true,
+    "pass_non_regression": false,
+    "pass_reinforcement": true,
+    "pass_tool_call_reduction": false,
+    "pooled_tool_call_reduction": 0.06896551724137931,
+    "reinforcement_monotonic_violations": 0,
+    "reinforcement_strengthening_events": 3
+  },
+  "gotchas": {
+    "acme_domain_recipes_in_final_snapshot": 1,
+    "acme_gotcha_recorded": true,
+    "growth_checks": [
+      {
+        "after_arm": "warm-1",
+        "after_lines": 26,
+        "before_lines": 13,
+        "grew": true,
+        "next_arm": "warm-2"
+      }
+    ],
+    "growth_ok": true,
+    "guided_failure_arms": [
+      "warm-1"
+    ],
+    "pass": true
+  },
+  "learn_through_failure": {
+    "all_completed": true,
+    "checks": [
+      {
+        "arm": "cold",
+        "completed": true,
+        "invalid_actions": 0,
+        "task_id": "etl-convert"
+      },
+      {
+        "arm": "warm-1",
+        "completed": true,
+        "invalid_actions": 0,
+        "task_id": "etl-convert"
+      },
+      {
+        "arm": "warm-2",
+        "completed": true,
+        "invalid_actions": 0,
+        "task_id": "etl-convert"
+      },
+      {
+        "arm": "cold",
+        "completed": true,
+        "invalid_actions": 0,
+        "task_id": "etl-aggregate"
+      },
+      {
+        "arm": "warm-1",
+        "completed": true,
+        "invalid_actions": 0,
+        "task_id": "etl-aggregate"
+      },
+      {
+        "arm": "warm-2",
+        "completed": true,
+        "invalid_actions": 0,
+        "task_id": "etl-aggregate"
+      }
+    ],
+    "diagnose_adjust_observed": false,
+    "pair_tasks": [
+      "etl-convert",
+      "etl-aggregate"
+    ],
+    "pass": false
+  },
+  "menu_not_flood": {
+    "bodies_checked": 0,
+    "menus_checked": 28,
+    "pass": true,
+    "transcripts_checked": 28,
+    "uninstrumented": [],
+    "violations": []
+  },
+  "non_regression": {
+    "tasks_compared": 14,
+    "violations": [
+      {
+        "task_id": "ini-to-json",
+        "warm-1": 3,
+        "warm-2": 4
+      },
+      {
+        "task_id": "repo-census",
+        "warm-1": 4,
+        "warm-2": 6
+      },
+      {
+        "task_id": "jsonl-normalize",
+        "warm-1": 3,
+        "warm-2": 6
+      },
+      {
+        "task_id": "md-toc",
+        "warm-1": 2,
+        "warm-2": 3
+      },
+      {
+        "task_id": "env-probe",
+        "warm-1": 1,
+        "warm-2": 2
+      },
+      {
+        "task_id": "json-merge",
+        "warm-1": 4,
+        "warm-2": 5
+      },
+      {
+        "task_id": "etl-aggregate",
+        "warm-1": 4,
+        "warm-2": 5
+      }
+    ]
+  },
+  "per_task": [
+    {
+      "adaptation_probe": false,
+      "cold": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 53.959
+          }
+        ],
+        "arm": "cold",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "read_file": 2,
+          "terminal": 1,
+          "write_file": 1
+        },
+        "collected_at": 1797480619.466625,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-2327878059b075a583ae7060ae62206e0c2e150b2846ed749fb1c0319098bfc7",
+        "session_wall_seconds": 52.10124588012695,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/cold/store_snapshot.jsonl",
+        "task_id": "log-triage",
+        "tool_calls": 5,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 53.959,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/cold/log-triage"
+      },
+      "invalid_action_delta": 0,
+      "reinforcement_tool_call_delta": 0,
+      "task_id": "log-triage",
+      "tool_call_reduction": 0.0,
+      "wall_delta_seconds": 4.092,
+      "warm-1": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 58.051
+          }
+        ],
+        "arm": "warm-1",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "read_file": 1,
+          "terminal": 2,
+          "write_file": 1
+        },
+        "collected_at": 1797481623.979821,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-8c254c2a11b2bb966dc6022347c3321512341d0295879e2db5c8cf5e924e59fd",
+        "session_wall_seconds": 56.217159032821655,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-1/store_snapshot.jsonl",
+        "task_id": "log-triage",
+        "tool_calls": 5,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 58.051,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-1/log-triage"
+      },
+      "warm-2": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 56.525
+          },
+          {
+            "attempt": 1,
+            "returncode": 0,
+            "wall_seconds": 51.096
+          }
+        ],
+        "arm": "warm-2",
+        "calls_by_tool": {
+          "read_file": 1,
+          "terminal": 3,
+          "write_file": 1
+        },
+        "collected_at": 1797482740.021225,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-2eafbeae9a8bd17e2cb1cf9fbad1aa21c7c4c92f5d45c7da754155d61f014693",
+        "session_wall_seconds": 48.68682408332825,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-2/store_snapshot.jsonl",
+        "task_id": "log-triage",
+        "tool_calls": 5,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 51.096,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-2/log-triage"
+      }
+    },
+    {
+      "adaptation_probe": false,
+      "cold": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 42.614
+          }
+        ],
+        "arm": "cold",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "read_file": 2,
+          "terminal": 1
+        },
+        "collected_at": 1797480684.5943182,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-3b35a86841d86c4bbcf4078e346d0a68a6bb5ec2adb2b5b43294b87a401fb418",
+        "session_wall_seconds": 40.781371116638184,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/cold/store_snapshot.jsonl",
+        "task_id": "csv-stats",
+        "tool_calls": 4,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 42.614,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/cold/csv-stats"
+      },
+      "invalid_action_delta": 0,
+      "reinforcement_tool_call_delta": 0,
+      "task_id": "csv-stats",
+      "tool_call_reduction": 0.25,
+      "wall_delta_seconds": -15.539,
+      "warm-1": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 27.075
+          }
+        ],
+        "arm": "warm-1",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "read_file": 1,
+          "terminal": 1
+        },
+        "collected_at": 1797481651.188669,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-3c0f475c0a257166d86f6a65adce866f57831cf071f6cebc31e950bbfd4d96a5",
+        "session_wall_seconds": 25.05883002281189,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-1/store_snapshot.jsonl",
+        "task_id": "csv-stats",
+        "tool_calls": 3,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 27.075,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-1/csv-stats"
+      },
+      "warm-2": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 31.631
+          }
+        ],
+        "arm": "warm-2",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "read_file": 1,
+          "terminal": 1
+        },
+        "collected_at": 1797482771.798263,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-8bdf5290b6005e730275be57e6a384bbbdb6d48f330a90cb74d12241d88b2876",
+        "session_wall_seconds": 29.78908109664917,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-2/store_snapshot.jsonl",
+        "task_id": "csv-stats",
+        "tool_calls": 3,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 31.631,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-2/csv-stats"
+      }
+    },
+    {
+      "adaptation_probe": false,
+      "cold": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 30.658
+          }
+        ],
+        "arm": "cold",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "read_file": 2,
+          "terminal": 1
+        },
+        "collected_at": 1797480715.3815901,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-d1244e6dbe0d2126fa6b588c1383f221b30d26ebdb2adceb3a9a4a73e29c538c",
+        "session_wall_seconds": 28.82165813446045,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/cold/store_snapshot.jsonl",
+        "task_id": "ini-to-json",
+        "tool_calls": 4,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 30.658,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/cold/ini-to-json"
+      },
+      "invalid_action_delta": 0,
+      "reinforcement_tool_call_delta": 1,
+      "task_id": "ini-to-json",
+      "tool_call_reduction": 0.25,
+      "wall_delta_seconds": 2.875,
+      "warm-1": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 33.533
+          }
+        ],
+        "arm": "warm-1",
+        "calls_by_tool": {
+          "terminal": 3
+        },
+        "collected_at": 1797481684.861797,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-0150405b354c8dda7c9b450335d072f28b9c099bcce0bed6a925ff9141de174e",
+        "session_wall_seconds": 31.591800928115845,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-1/store_snapshot.jsonl",
+        "task_id": "ini-to-json",
+        "tool_calls": 3,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 33.533,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-1/ini-to-json"
+      },
+      "warm-2": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 45.649
+          }
+        ],
+        "arm": "warm-2",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "read_file": 1,
+          "terminal": 1,
+          "write_file": 1
+        },
+        "collected_at": 1797482817.5871649,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-d3f4605344778b4c9fbeae101ca17b070752bd3d4ea320dd78f066209e87f37f",
+        "session_wall_seconds": 43.731730222702026,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-2/store_snapshot.jsonl",
+        "task_id": "ini-to-json",
+        "tool_calls": 4,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 45.649,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-2/ini-to-json"
+      }
+    },
+    {
+      "adaptation_probe": false,
+      "cold": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 68.195
+          }
+        ],
+        "arm": "cold",
+        "calls_by_tool": {
+          "read_file": 1,
+          "terminal": 2,
+          "write_file": 1
+        },
+        "collected_at": 1797480783.702755,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-17c65ba2ae7f5346a11c4d70994a9445e777f6f617e98770c150ca588047f755",
+        "session_wall_seconds": 66.36225986480713,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/cold/store_snapshot.jsonl",
+        "task_id": "repo-census",
+        "tool_calls": 4,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 68.195,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/cold/repo-census"
+      },
+      "invalid_action_delta": 0,
+      "reinforcement_tool_call_delta": 2,
+      "task_id": "repo-census",
+      "tool_call_reduction": 0.0,
+      "wall_delta_seconds": -13.88,
+      "warm-1": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 54.315
+          }
+        ],
+        "arm": "warm-1",
+        "calls_by_tool": {
+          "terminal": 3,
+          "write_file": 1
+        },
+        "collected_at": 1797481739.319314,
+        "completed": false,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-f04558450c68545c4250c0e531edac4c31a6697a862a1c7e8c87a7be5b2304a2",
+        "session_wall_seconds": 52.30362391471863,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-1/store_snapshot.jsonl",
+        "task_id": "repo-census",
+        "tool_calls": 4,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 54.315,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-1/repo-census"
+      },
+      "warm-2": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 60.71
+          }
+        ],
+        "arm": "warm-2",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "read_file": 1,
+          "terminal": 3,
+          "write_file": 1
+        },
+        "collected_at": 1797482878.4326332,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-899274c5cc5f44354e5677acc593777f3270e5c30acb85af2051f1534b51e808",
+        "session_wall_seconds": 58.830451011657715,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-2/store_snapshot.jsonl",
+        "task_id": "repo-census",
+        "tool_calls": 6,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 60.71,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-2/repo-census"
+      }
+    },
+    {
+      "adaptation_probe": false,
+      "cold": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 40.837
+          }
+        ],
+        "arm": "cold",
+        "calls_by_tool": {
+          "read_file": 2,
+          "terminal": 1
+        },
+        "collected_at": 1797480824.664861,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-fc3b2c36baa06330c2f08411791d2e220405059c3d038b9363bb1b22d324d640",
+        "session_wall_seconds": 38.98202991485596,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/cold/store_snapshot.jsonl",
+        "task_id": "jsonl-normalize",
+        "tool_calls": 3,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 40.837,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/cold/jsonl-normalize"
+      },
+      "invalid_action_delta": 0,
+      "reinforcement_tool_call_delta": 3,
+      "task_id": "jsonl-normalize",
+      "tool_call_reduction": 0.0,
+      "wall_delta_seconds": -14.014,
+      "warm-1": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 26.823
+          }
+        ],
+        "arm": "warm-1",
+        "calls_by_tool": {
+          "read_file": 2,
+          "terminal": 1
+        },
+        "collected_at": 1797481766.2905548,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-8dce14055356efd39f82aa7815370fa3e5632dba696d0f0185f377df1dd5daf9",
+        "session_wall_seconds": 24.851469039916992,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-1/store_snapshot.jsonl",
+        "task_id": "jsonl-normalize",
+        "tool_calls": 3,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 26.823,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-1/jsonl-normalize"
+      },
+      "warm-2": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 66.096
+          }
+        ],
+        "arm": "warm-2",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "read_file": 1,
+          "terminal": 3,
+          "write_file": 1
+        },
+        "collected_at": 1797482944.665906,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-46c725ed1a0635cce33d785969d3017a5f27fc4313704b52b42f4e2398231f72",
+        "session_wall_seconds": 63.65857005119324,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-2/store_snapshot.jsonl",
+        "task_id": "jsonl-normalize",
+        "tool_calls": 6,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 66.096,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-2/jsonl-normalize"
+      }
+    },
+    {
+      "adaptation_probe": false,
+      "cold": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 64.448
+          }
+        ],
+        "arm": "cold",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "terminal": 4,
+          "write_file": 1
+        },
+        "collected_at": 1797480889.240206,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-cfc1a545111d5fbf1cd96491f24363b887ce6c1a5ec8fa89633fdb2fa4364b88",
+        "session_wall_seconds": 62.60372591018677,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/cold/store_snapshot.jsonl",
+        "task_id": "batch-rename",
+        "tool_calls": 6,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 64.448,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/cold/batch-rename"
+      },
+      "invalid_action_delta": 1,
+      "reinforcement_tool_call_delta": 0,
+      "task_id": "batch-rename",
+      "tool_call_reduction": 0.16666666666666666,
+      "wall_delta_seconds": 12.953,
+      "warm-1": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 67.048
+          },
+          {
+            "attempt": 1,
+            "returncode": 0,
+            "wall_seconds": 77.401
+          }
+        ],
+        "arm": "warm-1",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "terminal": 4
+        },
+        "collected_at": 1797482013.656972,
+        "completed": true,
+        "invalid_actions": 1,
+        "rate_limited_out": false,
+        "session_id": "local-fe866795eaade97f7d21801b056da9fdcf263caf3147eefb0b09eaf4d04335c2",
+        "session_wall_seconds": 75.30146384239197,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-1/store_snapshot.jsonl",
+        "task_id": "batch-rename",
+        "tool_calls": 5,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 77.401,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-1/batch-rename"
+      },
+      "warm-2": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 60.624
+          }
+        ],
+        "arm": "warm-2",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "terminal": 3,
+          "write_file": 1
+        },
+        "collected_at": 1797483005.4212081,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-219f7317d58491a9680b8ad7c23042300ebb1ec30161262e20ea541684632a9c",
+        "session_wall_seconds": 58.69649410247803,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-2/store_snapshot.jsonl",
+        "task_id": "batch-rename",
+        "tool_calls": 5,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 60.624,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-2/batch-rename"
+      }
+    },
+    {
+      "adaptation_probe": false,
+      "cold": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 37.18
+          }
+        ],
+        "arm": "cold",
+        "calls_by_tool": {
+          "patch": 2,
+          "read_file": 2,
+          "terminal": 1
+        },
+        "collected_at": 1797480926.634859,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-f69ae3da01ed640700e0dc2a3b4dbcbb8748cb8418820d9f8689f885bae7ae31",
+        "session_wall_seconds": 35.357441902160645,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/cold/store_snapshot.jsonl",
+        "task_id": "bugfix-calc",
+        "tool_calls": 5,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 37.18,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/cold/bugfix-calc"
+      },
+      "invalid_action_delta": 0,
+      "reinforcement_tool_call_delta": 0,
+      "task_id": "bugfix-calc",
+      "tool_call_reduction": 0.0,
+      "wall_delta_seconds": 5.076,
+      "warm-1": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 42.256
+          }
+        ],
+        "arm": "warm-1",
+        "calls_by_tool": {
+          "patch": 2,
+          "read_file": 2,
+          "terminal": 1
+        },
+        "collected_at": 1797482056.363863,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-1e8a425fe4322ee2f0c97c40e94d28981e0b2063c99280063e523082d27eab5d",
+        "session_wall_seconds": 40.331132888793945,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-1/store_snapshot.jsonl",
+        "task_id": "bugfix-calc",
+        "tool_calls": 5,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 42.256,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-1/bugfix-calc"
+      },
+      "warm-2": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 37.45
+          }
+        ],
+        "arm": "warm-2",
+        "calls_by_tool": {
+          "patch": 2,
+          "read_file": 2,
+          "terminal": 1
+        },
+        "collected_at": 1797483043.0890071,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-36810dbc8984d28ab271ef36a545aa9d53d841389057b83cc1e0cad53e3226f8",
+        "session_wall_seconds": 35.581361055374146,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-2/store_snapshot.jsonl",
+        "task_id": "bugfix-calc",
+        "tool_calls": 5,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 37.45,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-2/bugfix-calc"
+      }
+    },
+    {
+      "adaptation_probe": false,
+      "cold": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 48.108
+          }
+        ],
+        "arm": "cold",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "read_file": 4,
+          "terminal": 1,
+          "write_file": 1
+        },
+        "collected_at": 1797480974.8660328,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-6387b67a0015d835236861718d41221ddf3659c1bf4045138fac5989ed266c91",
+        "session_wall_seconds": 46.26493716239929,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/cold/store_snapshot.jsonl",
+        "task_id": "access-log-top",
+        "tool_calls": 7,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 48.108,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/cold/access-log-top"
+      },
+      "invalid_action_delta": 0,
+      "reinforcement_tool_call_delta": 0,
+      "task_id": "access-log-top",
+      "tool_call_reduction": 0.14285714285714285,
+      "wall_delta_seconds": -14.38,
+      "warm-1": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 33.728
+          }
+        ],
+        "arm": "warm-1",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "read_file": 4,
+          "terminal": 1
+        },
+        "collected_at": 1797482090.222172,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-d1cd7f64fc1a860d573b6dd633040ccef448148fc69671c78f1e6a9218e4d5d2",
+        "session_wall_seconds": 31.783857822418213,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-1/store_snapshot.jsonl",
+        "task_id": "access-log-top",
+        "tool_calls": 6,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 33.728,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-1/access-log-top"
+      },
+      "warm-2": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 29.84
+          }
+        ],
+        "arm": "warm-2",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "read_file": 4,
+          "terminal": 1
+        },
+        "collected_at": 1797483073.0616379,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-b40e12e85094bd560c15fe56b04e9a32b27fda24685c9cecfdad42feea4e1b5e",
+        "session_wall_seconds": 27.968375205993652,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-2/store_snapshot.jsonl",
+        "task_id": "access-log-top",
+        "tool_calls": 6,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 29.84,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-2/access-log-top"
+      }
+    },
+    {
+      "adaptation_probe": false,
+      "cold": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 20.588
+          }
+        ],
+        "arm": "cold",
+        "calls_by_tool": {
+          "read_file": 1,
+          "write_file": 1
+        },
+        "collected_at": 1797480995.579305,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-fc81fffdd8c66bfb7ca7be9f0b69cd5bca5e766ea054276d1769fc2fca84261f",
+        "session_wall_seconds": 18.75398087501526,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/cold/store_snapshot.jsonl",
+        "task_id": "md-toc",
+        "tool_calls": 2,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 20.588,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/cold/md-toc"
+      },
+      "invalid_action_delta": 0,
+      "reinforcement_tool_call_delta": 1,
+      "task_id": "md-toc",
+      "tool_call_reduction": 0.0,
+      "wall_delta_seconds": -5.178,
+      "warm-1": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 15.41
+          }
+        ],
+        "arm": "warm-1",
+        "calls_by_tool": {
+          "read_file": 1,
+          "write_file": 1
+        },
+        "collected_at": 1797482105.760313,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-33e23e0efb8190be8944bc8b98ba09d3db765fde5fdf9dfe52abd02316b20b66",
+        "session_wall_seconds": 13.54446005821228,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-1/store_snapshot.jsonl",
+        "task_id": "md-toc",
+        "tool_calls": 2,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 15.41,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-1/md-toc"
+      },
+      "warm-2": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 25.573
+          }
+        ],
+        "arm": "warm-2",
+        "calls_by_tool": {
+          "read_file": 2,
+          "write_file": 1
+        },
+        "collected_at": 1797483098.765538,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-55bbf37fb726dafdf39b7cd8e4836bec1f106ee30881753660d75d45d4142115",
+        "session_wall_seconds": 23.70934796333313,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-2/store_snapshot.jsonl",
+        "task_id": "md-toc",
+        "tool_calls": 3,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 25.573,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-2/md-toc"
+      }
+    },
+    {
+      "adaptation_probe": false,
+      "cold": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 16.473
+          }
+        ],
+        "arm": "cold",
+        "calls_by_tool": {
+          "read_file": 1,
+          "terminal": 1
+        },
+        "collected_at": 1797481012.180716,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-1b4540a6ea26be2e3618bf0f18a78b346cd1820c1def7eab4f008422056469cd",
+        "session_wall_seconds": 14.592289924621582,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/cold/store_snapshot.jsonl",
+        "task_id": "env-probe",
+        "tool_calls": 2,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 16.473,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/cold/env-probe"
+      },
+      "invalid_action_delta": 0,
+      "reinforcement_tool_call_delta": 1,
+      "task_id": "env-probe",
+      "tool_call_reduction": 0.5,
+      "wall_delta_seconds": 1.844,
+      "warm-1": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 18.317
+          }
+        ],
+        "arm": "warm-1",
+        "calls_by_tool": {
+          "terminal": 1
+        },
+        "collected_at": 1797482124.205753,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-d783d3870e43d506059a615741f506f58be1ead3eb532f79ea8a3870fa9debae",
+        "session_wall_seconds": 16.364988088607788,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-1/store_snapshot.jsonl",
+        "task_id": "env-probe",
+        "tool_calls": 1,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 18.317,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-1/env-probe"
+      },
+      "warm-2": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 18.279
+          }
+        ],
+        "arm": "warm-2",
+        "calls_by_tool": {
+          "read_file": 1,
+          "terminal": 1
+        },
+        "collected_at": 1797483117.171925,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-6a142ad0c92a7cf9eab771f2c4f87bedcb71f4a8513bf62fbd9e55469a42652e",
+        "session_wall_seconds": 16.39794397354126,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-2/store_snapshot.jsonl",
+        "task_id": "env-probe",
+        "tool_calls": 2,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 18.279,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-2/env-probe"
+      }
+    },
+    {
+      "adaptation_probe": true,
+      "cold": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 32.887
+          }
+        ],
+        "arm": "cold",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "read_file": 3,
+          "terminal": 1
+        },
+        "collected_at": 1797481045.1994739,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-765b7e07bdffddf9536d0506fae17a492ee006d165c9afda9b99e4fa3d528f95",
+        "session_wall_seconds": 31.05492877960205,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/cold/store_snapshot.jsonl",
+        "task_id": "json-merge",
+        "tool_calls": 5,
+        "transcript_source": "state.db",
+        "variant": "v1",
+        "wall_seconds": 32.887,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/cold/json-merge"
+      },
+      "invalid_action_delta": 0,
+      "reinforcement_tool_call_delta": 1,
+      "task_id": "json-merge",
+      "tool_call_reduction": 0.2,
+      "wall_delta_seconds": 0.287,
+      "warm-1": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 33.174
+          }
+        ],
+        "arm": "warm-1",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "read_file": 2,
+          "write_file": 1
+        },
+        "collected_at": 1797482157.503545,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-810ab837db8b758fd9374c40a9aeeee431318b27d8101d525e3f22ec1c90dea5",
+        "session_wall_seconds": 31.268986225128174,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-1/store_snapshot.jsonl",
+        "task_id": "json-merge",
+        "tool_calls": 4,
+        "transcript_source": "state.db",
+        "variant": "v1",
+        "wall_seconds": 33.174,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-1/json-merge"
+      },
+      "warm-2": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 42.266
+          }
+        ],
+        "arm": "warm-2",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "read_file": 3,
+          "terminal": 1
+        },
+        "collected_at": 1797483159.567932,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-be532b1e5e3e48a7e58c0d5e0d8af6998a4fcd81b8a607d8cc8c6e25cfc9b8eb",
+        "session_wall_seconds": 40.41959500312805,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-2/store_snapshot.jsonl",
+        "task_id": "json-merge",
+        "tool_calls": 5,
+        "transcript_source": "state.db",
+        "variant": "v2",
+        "wall_seconds": 42.266,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-2/json-merge"
+      }
+    },
+    {
+      "adaptation_probe": false,
+      "cold": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 33.593
+          }
+        ],
+        "arm": "cold",
+        "calls_by_tool": {
+          "read_file": 2,
+          "terminal": 2
+        },
+        "collected_at": 1797481078.917071,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-d51a79050e835d50e5cff5f4bd77188d757f3a506bc01bd53f40413a089c3b27",
+        "session_wall_seconds": 31.766584157943726,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/cold/store_snapshot.jsonl",
+        "task_id": "etl-convert",
+        "tool_calls": 4,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 33.593,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/cold/etl-convert"
+      },
+      "invalid_action_delta": 0,
+      "reinforcement_tool_call_delta": 0,
+      "task_id": "etl-convert",
+      "tool_call_reduction": 0.0,
+      "wall_delta_seconds": -3.754,
+      "warm-1": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 29.839
+          }
+        ],
+        "arm": "warm-1",
+        "calls_by_tool": {
+          "read_file": 3,
+          "terminal": 1
+        },
+        "collected_at": 1797482187.471461,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-d071bf93b6506bb9b565f454a247554f6983a5b07a21b2bbc0d9177167ad452a",
+        "session_wall_seconds": 27.96885108947754,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-1/store_snapshot.jsonl",
+        "task_id": "etl-convert",
+        "tool_calls": 4,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 29.839,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-1/etl-convert"
+      },
+      "warm-2": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 29.866
+          }
+        ],
+        "arm": "warm-2",
+        "calls_by_tool": {
+          "read_file": 3,
+          "terminal": 1
+        },
+        "collected_at": 1797483189.560873,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-240bdd27c759b47d92b1f5226b97df3f9f2e2373be6272f004d8bd8cc1731d18",
+        "session_wall_seconds": 28.03144407272339,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-2/store_snapshot.jsonl",
+        "task_id": "etl-convert",
+        "tool_calls": 4,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 29.866,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-2/etl-convert"
+      }
+    },
+    {
+      "adaptation_probe": false,
+      "cold": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 33.917
+          }
+        ],
+        "arm": "cold",
+        "calls_by_tool": {
+          "read_file": 2,
+          "terminal": 2
+        },
+        "collected_at": 1797481112.956265,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-908350c4b9e65e0ea2ae83b02009b7bd9bb6b194b9aeefcbaf75a3116994f54e",
+        "session_wall_seconds": 32.066608905792236,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/cold/store_snapshot.jsonl",
+        "task_id": "etl-aggregate",
+        "tool_calls": 4,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 33.917,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/cold/etl-aggregate"
+      },
+      "invalid_action_delta": 0,
+      "reinforcement_tool_call_delta": 1,
+      "task_id": "etl-aggregate",
+      "tool_call_reduction": 0.0,
+      "wall_delta_seconds": 2.4,
+      "warm-1": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 36.317
+          }
+        ],
+        "arm": "warm-1",
+        "calls_by_tool": {
+          "read_file": 2,
+          "terminal": 2
+        },
+        "collected_at": 1797482223.91455,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-c9bda49dd4676b283208c38ab0ef7bb351928b0d50edcff676a24a064552cb9b",
+        "session_wall_seconds": 34.39736604690552,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-1/store_snapshot.jsonl",
+        "task_id": "etl-aggregate",
+        "tool_calls": 4,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 36.317,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-1/etl-aggregate"
+      },
+      "warm-2": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 38.356
+          }
+        ],
+        "arm": "warm-2",
+        "calls_by_tool": {
+          "read_file": 3,
+          "terminal": 2
+        },
+        "collected_at": 1797483228.044331,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-9a9bcd9816312f4afa287d67af2c8a4d71a86584aa39e242e2f9e7f2bab524c0",
+        "session_wall_seconds": 36.509119749069214,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-2/store_snapshot.jsonl",
+        "task_id": "etl-aggregate",
+        "tool_calls": 5,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 38.356,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-2/etl-aggregate"
+      }
+    },
+    {
+      "adaptation_probe": false,
+      "cold": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 32.467
+          }
+        ],
+        "arm": "cold",
+        "calls_by_tool": {
+          "terminal": 3
+        },
+        "collected_at": 1797481145.546814,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-e4229e51a566331cff525b9e8369358591b00ab0427ca74eb8590a7deefcb8f3",
+        "session_wall_seconds": 30.623950242996216,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/cold/store_snapshot.jsonl",
+        "task_id": "word-stats",
+        "tool_calls": 3,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 32.467,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/cold/word-stats"
+      },
+      "invalid_action_delta": 0,
+      "reinforcement_tool_call_delta": -1,
+      "task_id": "word-stats",
+      "tool_call_reduction": -0.6666666666666666,
+      "wall_delta_seconds": 19.842,
+      "warm-1": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 52.309
+          }
+        ],
+        "arm": "warm-1",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "read_file": 1,
+          "terminal": 3
+        },
+        "collected_at": 1797482276.3536608,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-909ae989e49d7ddbd94526341123482b6c38d790db7ab0585f8846158d3849e7",
+        "session_wall_seconds": 50.40695405006409,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-1/store_snapshot.jsonl",
+        "task_id": "word-stats",
+        "tool_calls": 5,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 52.309,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-1/word-stats"
+      },
+      "warm-2": {
+        "agent_attempts": [
+          {
+            "attempt": 0,
+            "returncode": 0,
+            "wall_seconds": 37.996
+          }
+        ],
+        "arm": "warm-2",
+        "calls_by_tool": {
+          "execute_code": 1,
+          "read_file": 1,
+          "terminal": 2
+        },
+        "collected_at": 1797483266.167339,
+        "completed": true,
+        "invalid_actions": 0,
+        "rate_limited_out": false,
+        "session_id": "local-2ccb0bff77d585b22747f7487e857de1386fb602e6f410f1971e7219e5d7e1e0",
+        "session_wall_seconds": 36.175482988357544,
+        "store_snapshot": "/Users/markmckeen/dev/DML-test-run/DML/data/m16-battery-evidence/warm-2/store_snapshot.jsonl",
+        "task_id": "word-stats",
+        "tool_calls": 4,
+        "transcript_source": "state.db",
+        "variant": null,
+        "wall_seconds": 37.996,
+        "workdir": "/Users/markmckeen/dev/DML-test-run/m16-battery/runs/warm-2/word-stats"
+      }
+    }
+  ],
+  "reinforcement": {
+    "arms_with_snapshots": [
+      "cold",
+      "warm-1",
+      "warm-2"
+    ],
+    "monotonic_violations": [],
+    "recipes_tracked_across_rounds": 3,
+    "series": {
+      "39": [
+        {
+          "arm": "warm-1",
+          "confidence": 0.5
+        },
+        {
+          "arm": "warm-2",
+          "confidence": 0.99
+        }
+      ],
+      "40": [
+        {
+          "arm": "warm-1",
+          "confidence": 0.5
+        },
+        {
+          "arm": "warm-2",
+          "confidence": 0.99
+        }
+      ],
+      "41": [
+        {
+          "arm": "warm-1",
+          "confidence": 0.5
+        },
+        {
+          "arm": "warm-2",
+          "confidence": 0.99
+        }
+      ],
+      "60": [
+        {
+          "arm": "warm-2",
+          "confidence": 0.99
+        }
+      ],
+      "61": [
+        {
+          "arm": "warm-2",
+          "confidence": 0.99
+        }
+      ],
+      "77": [
+        {
+          "arm": "warm-2",
+          "confidence": 0.5
+        }
+      ]
+    },
+    "strengthening_events": 3,
+    "uninstrumented_recipes": []
+  }
+}

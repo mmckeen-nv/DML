@@ -57,7 +57,7 @@ class LiteralRetriever:
         items: Sequence[MemoryItem],
         query_embedding: np.ndarray,
         *,
-        top_k: int = 4,
+        top_k: int | None = 4,
     ) -> List[LiteralResult]:
         if not query or not items:
             return []
@@ -87,6 +87,8 @@ class LiteralRetriever:
                 )
             )
         literal_candidates.sort(key=lambda res: res.literal_score, reverse=True)
+        if top_k is None:
+            return literal_candidates
         return literal_candidates[: max(1, top_k)]
 
     # ------------------------------------------------------------------

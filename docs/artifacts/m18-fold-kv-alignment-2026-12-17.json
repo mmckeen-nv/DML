@@ -1,0 +1,148 @@
+{
+  "format": "dml.m18.fold-kv-alignment-proof.v1",
+  "date": "2026-12-17",
+  "track": "M18 Track A \u2014 fold/KV-block alignment",
+  "charter": "docs/m18-charter-2026-12-17.md",
+  "engine": "dml_core/daystrom_dml/history_fold.py",
+  "proofs": "dml_core/tests/test_m18_fold_kv_alignment.py (15 tests)",
+  "config": {
+    "kv_block_tokens": 64,
+    "kv_head_tokens": 128,
+    "token_counter": "byte-exact (1 token per utf-8 byte); deployment injects the serving tokenizer's counter and its measured block size (the swarm: 8960)",
+    "cadence": {
+      "fold_every_k_turns": 2,
+      "protected_tail_turns": 1
+    }
+  },
+  "scenario": {
+    "turn_render_bytes": [
+      63,
+      64,
+      100,
+      26,
+      50
+    ],
+    "events": [
+      "append t1: cadence fires, span 63 tokens < 1 block -> DEFERRED (folds_deferred_kv_blocks=1)",
+      "append t2: span 63+1+64=128 = 2 blocks -> fold 1 lands on turns [0,1]",
+      "append t3: span 1+100=101 tokens -> DEFERRED (folds_deferred_kv_blocks=2)",
+      "append t4: span 1+100+1+26=128 = 2 blocks -> fold 2 lands on turns [2,3]"
+    ],
+    "deferrals_observed": [
+      true,
+      true
+    ]
+  },
+  "proof": {
+    "claim": "across fold 2, every KV block before the fold point is byte-identical (per-block sha256 over head+render); the fold invalidates only blocks from the fold point forward",
+    "fold_point_tokens_from_prompt_head": 384,
+    "stable_blocks": 6,
+    "block_digests_before_fold2": [
+      "52f9b94822ac1eb7e78d68580e70793f084d490986a9cd40214d3b4375b850b1",
+      "52f9b94822ac1eb7e78d68580e70793f084d490986a9cd40214d3b4375b850b1",
+      "45eef47640c045d97ae3acb0504f7c887605bf07b0744b5b68f82c139a9f9564",
+      "acff84b9632a49a5a7af759fcb58dcda0540a4f0df5c48a6fac09d1bb5f9e095",
+      "5e7968d9fecb5ddccc82bb33d7abcb828c27853ab2e3fced0e96e0e1f20d62c8",
+      "e38b3e74ef477809101208d80cb346cc9e5a6f9358159af896b9d0e934225de6",
+      "0f844d2519d67c00b8e3ce22051f8c36f13976a0052d3fd1de7715b1aad99584",
+      "6ee29e87d96ee4fcb3baef255923aecee9d004982c32c84675843e8f751ff95a"
+    ],
+    "block_digests_after_fold2": [
+      "52f9b94822ac1eb7e78d68580e70793f084d490986a9cd40214d3b4375b850b1",
+      "52f9b94822ac1eb7e78d68580e70793f084d490986a9cd40214d3b4375b850b1",
+      "45eef47640c045d97ae3acb0504f7c887605bf07b0744b5b68f82c139a9f9564",
+      "acff84b9632a49a5a7af759fcb58dcda0540a4f0df5c48a6fac09d1bb5f9e095",
+      "5e7968d9fecb5ddccc82bb33d7abcb828c27853ab2e3fced0e96e0e1f20d62c8",
+      "e38b3e74ef477809101208d80cb346cc9e5a6f9358159af896b9d0e934225de6",
+      "b8373563b56a28000ef12fb5374f1fddd173626431d9ce23d05cf8c09e1d8006",
+      "4df262a3881f15c48e82ac33e2f0d1901f8597d74d6d9143131f172e5ab28441",
+      "d048571c6d1fe3a8f3d4cb3ed84022ab36a04ea226e69699782dcde04f52957b",
+      "b56ec114809daf9cff435276dcda5f683784bcec2fcc5c5908c2eb789ede4915",
+      "4eff279fc131bbb8957f16f7150fd0b9a263e1a10ff03d753ac84326afcf2592"
+    ],
+    "pre_fold_point_digests_identical": true,
+    "fold_point_forward_changed": true,
+    "gist_prefix_byte_stable_and_reused": true,
+    "prefix_ends_on_block_boundary_after_each_fold": [
+      true,
+      true
+    ]
+  },
+  "receipts": [
+    {
+      "schema_version": "dml.m17.history-fold-receipt.v1",
+      "fold_id": "swarm-agent-3:fold-0001",
+      "session_id": "swarm-agent-3",
+      "fold_seq": 1,
+      "source_turn_range": [
+        0,
+        1
+      ],
+      "source_sha256": "fb176737f2cedf35d4e285447db30b95c6103a5fd2cdd7d468d28b4bc7bcd046",
+      "gist_sha256": "fb176737f2cedf35d4e285447db30b95c6103a5fd2cdd7d468d28b4bc7bcd046",
+      "cadence_reason": "turn_interval",
+      "compactor": "extractive",
+      "gist_tier": "compressed",
+      "escalations": 0,
+      "source_tokens": 128,
+      "gist_tokens": 128,
+      "tokens_folded_away": 0,
+      "usage_source": "deterministic-extractive",
+      "kv_block_tokens": 64,
+      "kv_pad_tokens": 16,
+      "kv_pad_sha256": "3720f5a92eb0329780dc845528eefe6463ff62e4dc90384f3031d1ed8285b50d",
+      "prev_receipt_sha256": null,
+      "receipt_sha256": "2062ef1bad54647620f822933c509e7e763be00b9338cc0a99b85cd3c4e071b4"
+    },
+    {
+      "schema_version": "dml.m17.history-fold-receipt.v1",
+      "fold_id": "swarm-agent-3:fold-0002",
+      "session_id": "swarm-agent-3",
+      "fold_seq": 2,
+      "source_turn_range": [
+        2,
+        3
+      ],
+      "source_sha256": "0067460e544abf35b34597a9ed29938baa12c0109adb0417e7656ce4969ca8eb",
+      "gist_sha256": "0067460e544abf35b34597a9ed29938baa12c0109adb0417e7656ce4969ca8eb",
+      "cadence_reason": "turn_interval",
+      "compactor": "extractive",
+      "gist_tier": "compressed",
+      "escalations": 0,
+      "source_tokens": 127,
+      "gist_tokens": 127,
+      "tokens_folded_away": 0,
+      "usage_source": "deterministic-extractive",
+      "kv_block_tokens": 64,
+      "kv_pad_tokens": 16,
+      "kv_pad_sha256": "3720f5a92eb0329780dc845528eefe6463ff62e4dc90384f3031d1ed8285b50d",
+      "prev_receipt_sha256": "2062ef1bad54647620f822933c509e7e763be00b9338cc0a99b85cd3c4e071b4",
+      "receipt_sha256": "9192a3943fdfe8e4cb80e3786569594e24379c97c81cd9ad83563b14416da306"
+    }
+  ],
+  "metrics": {
+    "turns_ingested": 5,
+    "folds_applied": 2,
+    "folds_declined": 0,
+    "folds_skipped_protected": 0,
+    "folds_deferred_kv_blocks": 2,
+    "escalations": 0,
+    "tokens_folded_away": 0,
+    "restoration_hits": 0,
+    "gist_tiers": {
+      "canonical": 0,
+      "compressed": 2,
+      "truncated": 0
+    },
+    "decline_reasons": {
+      "receipt_failure": 0,
+      "archive_failure": 0,
+      "unbounded canonical sentence": 0,
+      "oversized turn without extractable gist": 0,
+      "no canonical fact": 0
+    },
+    "gist_blocks": 2,
+    "verbatim_tail_turns": 1
+  },
+  "restore_round_trip_bytes": 128
+}

@@ -41,6 +41,7 @@ QWEN3_GGUF_ALL_CONSUMER_PROFILES = (*QWEN3_GGUF_CONSUMER_PROFILES, *QWEN3_GGUF_C
 LLAMA3_SFT_CONSUMER_PROFILE = "llama3-8b-instruct-sft-v2-bf16-action-json-v1"
 LLAMA3_SFT_V3_CONSUMER_PROFILE = "llama3-8b-instruct-sft-v3-bf16-action-json-v1"
 LLAMA3_SFT_CONSUMER_PROFILES = (LLAMA3_SFT_CONSUMER_PROFILE, LLAMA3_SFT_V3_CONSUMER_PROFILE)
+QWEN3_SFT_V1_CONSUMER_PROFILE = "qwen3_5-9b-sft-v1-bf16-action-json-v1"
 REMOTE_VLLM_CONSUMER_PROFILE = "nemotron-remote-vllm-action-v1"
 REMOTE_VLLM_JSON_CONSUMER_PROFILE = "nemotron-remote-vllm-action-json-v2"
 NATIVE_REMOTE_VLLM_CONSUMER_PROFILE = "nemotron-remote-vllm-native-tools-v1"
@@ -54,7 +55,7 @@ NATIVE_REASONING_CONSUMER_PROFILES = (NATIVE_REMOTE_VLLM_V4_CONSUMER_PROFILE, *N
 NATIVE_REMOTE_VLLM_CONSUMER_PROFILES = (NATIVE_REMOTE_VLLM_CONSUMER_PROFILE, NATIVE_REMOTE_VLLM_V2_CONSUMER_PROFILE, NATIVE_REMOTE_VLLM_V3_CONSUMER_PROFILE, NATIVE_REMOTE_VLLM_V4_CONSUMER_PROFILE, *NATIVE_RECOVERY_CONSUMER_PROFILES)
 REMOTE_VLLM_CONSUMER_PROFILES = (REMOTE_VLLM_CONSUMER_PROFILE, REMOTE_VLLM_JSON_CONSUMER_PROFILE, *NATIVE_REMOTE_VLLM_CONSUMER_PROFILES)
 EPISODE_VALIDATION_PROFILES = (*VALIDATION_PROFILES, *QWEN3_CONSUMER_PROFILES,
-                               QWEN2_BF16_SAMPLED_CONSUMER_PROFILE, *QWEN3_GGUF_ALL_CONSUMER_PROFILES, *LLAMA3_SFT_CONSUMER_PROFILES, *REMOTE_VLLM_CONSUMER_PROFILES)
+                               QWEN2_BF16_SAMPLED_CONSUMER_PROFILE, *QWEN3_GGUF_ALL_CONSUMER_PROFILES, *LLAMA3_SFT_CONSUMER_PROFILES, QWEN3_SFT_V1_CONSUMER_PROFILE, *REMOTE_VLLM_CONSUMER_PROFILES)
 RECOVERY_GUIDANCE = (
     "If a tool response reports a validation error and states that no operation was executed, "
     "the proposed action was rejected without performing it. This response does not complete "
@@ -69,6 +70,11 @@ PRECOMMIT_CONFLICT_MODEL_RESULT = ('{"effects":"none","error":{"code":"stale_rec
     '"message":"The operation was rejected because a referenced record changed. No operation was executed. Previously returned records may be stale."}}')
 VALIDATION_MODEL_RESULT = ('{"effects":"none","error":{"code":"distinct_records_required",'
     '"message":"Supersede requires different source and replacement records. No operation was executed."}}')
+RETRIEVE_TOP_K_CAP_MODEL_RESULT = ('{"effects":"none","error":{"code":"top_k_cap_exceeded",'
+    '"message":"Retrieve top_k exceeds this episode\'s declared cap. No retrieval was executed; '
+    'retry with top_k at or below the declared maximum."}}')
+# Proven pre-dispatch validation rejections the v2 protocol may emit as model feedback.
+VALIDATION_REJECTION_RESULTS = {"supersede": VALIDATION_MODEL_RESULT, "retrieve": RETRIEVE_TOP_K_CAP_MODEL_RESULT}
 MAX_ACTION_BYTES = 64 * 1024
 MAX_EVENT_BYTES = 16 * 1024 * 1024
 MAX_EPISODE_BYTES = 64 * 1024 * 1024
@@ -594,11 +600,22 @@ def presented_record_identities(payload, scope):
     return result
 
 
-def episode_tool_definitions():
-    """The fixed schemas shown to the model, shared with the trusted gateway."""
-    return [{"type": "function", "function": {"name": name, "description": _TOOL_DESCRIPTIONS[name], "parameters": {
+def episode_tool_definitions(tool_top_k_max=None):
+    """The fixed schemas shown to the model, shared with the trusted gateway.
+
+    ``tool_top_k_max`` declares a per-episode retrieve top_k presentation cap
+    (<= the schema maximum); when set it is part of the episode_started
+    envelope and the fixed-protocol tools check expects the capped schema.
+    """
+    tools = [{"type": "function", "function": {"name": name, "description": _TOOL_DESCRIPTIONS[name], "parameters": {
         "type": "object", "properties": deepcopy(arguments), "required": list(arguments),
         "additionalProperties": False}}} for name, arguments in _ARGUMENTS.items()]
+    if tool_top_k_max is not None:
+        _integer(tool_top_k_max, minimum=1, maximum=10)
+        for tool in tools:
+            if tool["function"]["name"] == "retrieve":
+                tool["function"]["parameters"]["properties"]["top_k"]["maximum"] = tool_top_k_max
+    return tools
 
 
 def validate_limits(limits):
@@ -767,10 +784,10 @@ def initial_messages(prompt, prior_context=None, *, consumer_profile="gpt2-v1"):
     execution_protocol_for_profile(consumer_profile)
     policy = AGENT_POLICY + "\n\n" + RECOVERY_GUIDANCE if consumer_profile in (
         RECOVERY_CONSUMER_PROFILE, *QWEN3_CONSUMER_PROFILES, QWEN2_BF16_SAMPLED_CONSUMER_PROFILE,
-        *QWEN3_GGUF_ALL_CONSUMER_PROFILES, *LLAMA3_SFT_CONSUMER_PROFILES, *REMOTE_VLLM_CONSUMER_PROFILES) else AGENT_POLICY
-    if consumer_profile in (*QWEN3_GGUF_CUDA_CONSUMER_PROFILES, *LLAMA3_SFT_CONSUMER_PROFILES):
+        *QWEN3_GGUF_ALL_CONSUMER_PROFILES, *LLAMA3_SFT_CONSUMER_PROFILES, QWEN3_SFT_V1_CONSUMER_PROFILE, *REMOTE_VLLM_CONSUMER_PROFILES) else AGENT_POLICY
+    if consumer_profile in (*QWEN3_GGUF_CUDA_CONSUMER_PROFILES, *LLAMA3_SFT_CONSUMER_PROFILES, QWEN3_SFT_V1_CONSUMER_PROFILE):
         policy += "\n\n" + QWEN3_GGUF_COMPLETION_GUIDANCE
-    if consumer_profile in (QWEN3_GGUF_CUDA_RETRIEVAL_CONSUMER_PROFILE, *LLAMA3_SFT_CONSUMER_PROFILES):
+    if consumer_profile in (QWEN3_GGUF_CUDA_RETRIEVAL_CONSUMER_PROFILE, *LLAMA3_SFT_CONSUMER_PROFILES, QWEN3_SFT_V1_CONSUMER_PROFILE):
         policy += "\n\n" + QWEN3_GGUF_RETRIEVAL_GUIDANCE
     if consumer_profile in NATIVE_REMOTE_VLLM_CONSUMER_PROFILES:
         policy = native_system_policy(consumer_profile=consumer_profile)
@@ -921,11 +938,14 @@ def validate_terminal(terminal):
     elif terminal["status"] == "completed":
         raise AgentEpisodeError("Completed execution requires a final answer")
     _digest(terminal["evidence_digest"])
-    for name in ("known_input_tokens", "known_output_tokens", "maintenance_tokens",
+    for name in ("known_input_tokens", "known_output_tokens",
                  "unknown_input_calls", "unknown_output_calls"):
         _integer(terminal[name])
-    if terminal["maintenance_tokens"] != 0:
-        raise AgentEpisodeError("This runner performs no model maintenance")
+    if terminal["maintenance_tokens"] is not None:
+        # F8: maintenance cost is either an exact non-negative metered total or
+        # None when any maintenance call's usage went unmeasured. It is never
+        # fabricated as zero.
+        _integer(terminal["maintenance_tokens"])
     for side in ("input", "output"):
         total = terminal[f"{side}_tokens"]
         unknown = terminal[f"unknown_{side}_calls"]
@@ -966,7 +986,9 @@ def validate_event(event):
         extra = ("execution_protocol", "consumer_profile") if version == EVENT_VERSION_V2 else ()
         _keys(payload, ("execution_path", "limits", "prompt", "scope",
                         "seed_receipts_digest", "ranking_scope", "allowed_tools", "effective_time",
-                        "prior_context", *extra))
+                        "prior_context", *extra), ("tool_top_k_max",))
+        if payload.get("tool_top_k_max") is not None:
+            _integer(payload["tool_top_k_max"], minimum=1, maximum=10)
         if extra and (payload["execution_protocol"] != EXECUTION_PROTOCOL_V2
                       or payload["consumer_profile"] not in EPISODE_VALIDATION_PROFILES):
             raise AgentEpisodeError("Episode execution protocol differs")
@@ -1084,8 +1106,8 @@ def validate_event(event):
             raise AgentEpisodeError("Validation recovery requires the v2 protocol")
         _keys(payload, ("name", "arguments", "error_code", "effects", "model_result", "latency_ms"))
         _tool(payload["name"], payload["arguments"])
-        if (payload["name"] != "supersede" or payload["error_code"] != VALIDATION_ERROR_CODE
-                or payload["effects"] != "none" or payload["model_result"] != VALIDATION_MODEL_RESULT):
+        if (payload["error_code"] != VALIDATION_ERROR_CODE or payload["effects"] != "none"
+                or VALIDATION_REJECTION_RESULTS.get(payload["name"]) != payload["model_result"]):
             raise AgentEpisodeError("Unlisted pre-dispatch rejection")
         _number(payload["latency_ms"])
     elif kind == "tool_completed":
@@ -1261,6 +1283,7 @@ def validate_episode_events(events, *, require_terminal=True):
                 expected_version = "v3" if selected_profile == RECOVERY_CONSUMER_PROFILE else "v2"
                 prefix = ("dml-llama3-sft-action-runtime-v1" if selected_profile == LLAMA3_SFT_CONSUMER_PROFILE
                           else "dml-llama3-sft-action-runtime-v2" if selected_profile == LLAMA3_SFT_V3_CONSUMER_PROFILE
+                          else "dml-qwen3-sft-action-runtime-v1" if selected_profile == QWEN3_SFT_V1_CONSUMER_PROFILE
                           else "dml-remote-vllm-native-tools-runtime-v6" if selected_profile == NATIVE_REMOTE_VLLM_V6_CONSUMER_PROFILE
                           else "dml-remote-vllm-native-tools-runtime-v5" if selected_profile == NATIVE_REMOTE_VLLM_V5_CONSUMER_PROFILE
                           else "dml-remote-vllm-native-tools-runtime-v4" if selected_profile == NATIVE_REMOTE_VLLM_V4_CONSUMER_PROFILE
@@ -1280,7 +1303,7 @@ def validate_episode_events(events, *, require_terminal=True):
                 selected_identity = re.fullmatch(prefix + r":[0-9a-f]{64}", runtime) is not None
                 if ((version == EVENT_VERSION_V2 and not selected_identity)
                         or version == EVENT_VERSION and runtime.startswith(
-                            ("dml-llama3-sft-action-runtime-v1:", "dml-llama3-sft-action-runtime-v2:", "dml-qwen-action-runtime-v2:", "dml-qwen-action-runtime-v3:",
+                            ("dml-llama3-sft-action-runtime-v1:", "dml-llama3-sft-action-runtime-v2:", "dml-qwen3-sft-action-runtime-v1:", "dml-qwen-action-runtime-v2:", "dml-qwen-action-runtime-v3:",
                              "dml-qwen3-action-runtime-v1:", "dml-qwen3-action-runtime-v2:",
                              "dml-qwen2-bf16-action-runtime-v1:", "dml-qwen3-gguf-action-runtime-v1:", "dml-qwen3-gguf-arm64-action-runtime-v1:", "dml-qwen3-gguf-cuda-action-runtime-v1:", "dml-qwen3-gguf-cuda-action-runtime-v2:",
                              "dml-remote-vllm-action-runtime-v1:", "dml-remote-vllm-action-runtime-v2:",
@@ -1296,7 +1319,7 @@ def validate_episode_events(events, *, require_terminal=True):
                     used_input=used_input, used_output=used_output)
             if canonical_json(request_payload["messages"]) != canonical_json(next_messages):
                 raise AgentEpisodeError("Exact model messages differ from the full causal transcript")
-            expected_tools = [tool for tool in episode_tool_definitions()
+            expected_tools = [tool for tool in episode_tool_definitions(events[0]["payload"].get("tool_top_k_max"))
                               if tool["function"]["name"] in events[0]["payload"]["allowed_tools"]]
             if canonical_json(request_payload.get("tools", [])) != canonical_json(expected_tools):
                 raise AgentEpisodeError("Model tools differ from the fixed protocol")
@@ -1451,10 +1474,16 @@ def validate_episode_events(events, *, require_terminal=True):
                     or canonical_json(payload["arguments"]) != canonical_json(action["arguments"])
                     or payload["name"] not in events[0]["payload"]["allowed_tools"]):
                 raise AgentEpisodeError("Rejected proposal differs from model output or authority")
-            left = ledger.get(payload["arguments"]["record_ref"])
-            right = ledger.get(payload["arguments"]["replacement_ref"])
-            if left is None or right is None or left[0] != right[0]:
-                raise AgentEpisodeError("No presented same-record identity derives this rejection")
+            if payload["name"] == "supersede":
+                left = ledger.get(payload["arguments"]["record_ref"])
+                right = ledger.get(payload["arguments"]["replacement_ref"])
+                if left is None or right is None or left[0] != right[0]:
+                    raise AgentEpisodeError("No presented same-record identity derives this rejection")
+            elif payload["name"] == "retrieve":
+                declared_cap = events[0]["payload"].get("tool_top_k_max")
+                if (declared_cap is None or payload["model_result"] != RETRIEVE_TOP_K_CAP_MODEL_RESULT
+                        or not payload["arguments"]["top_k"] > declared_cap):
+                    raise AgentEpisodeError("No declared top_k cap violation derives this rejection")
             calls.add(call_id)
             feedback_id = (completed_model["payload"]["native_tool_call_id"] if selected_profile in NATIVE_REMOTE_VLLM_CONSUMER_PROFILES else call_id)
             presented.append((feedback_id, payload["model_result"]))

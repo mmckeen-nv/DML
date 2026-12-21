@@ -1,0 +1,587 @@
+{
+ "clause5": {
+  "metered_lifecycle_tokens": {
+   "lattice": 618395,
+   "rag": 446854
+  },
+  "note": "metered-token lifecycle report; no acceptance threshold (clause 5)",
+  "rag_to_lattice_ratio": 0.7226028670995076,
+  "unknown_components": {
+   "lattice": [],
+   "rag": []
+  },
+  "unmeasured": {
+   "amortized_model_startup": null,
+   "embedding_compute": null,
+   "gpu_cpu_seconds": null,
+   "network_cost": null,
+   "storage_bytes": null
+  }
+ },
+ "deltas": {
+  "000-constructed->001-ingested": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "001-ingested->aging-000": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-000->aging-001": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 17315,
+    "known_input_tokens": 17315,
+    "known_output_tokens": 24836,
+    "output_tokens": 24836,
+    "summarizer_calls": 248,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-001->aging-002": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 14769,
+    "known_input_tokens": 14769,
+    "known_output_tokens": 9287,
+    "output_tokens": 9287,
+    "summarizer_calls": 211,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-002->aging-003": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 4780,
+    "known_input_tokens": 4780,
+    "known_output_tokens": 4962,
+    "output_tokens": 4962,
+    "summarizer_calls": 70,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-003->aging-004": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 5298,
+    "known_input_tokens": 5298,
+    "known_output_tokens": 3865,
+    "output_tokens": 3865,
+    "summarizer_calls": 75,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-004->aging-005": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 4810,
+    "known_input_tokens": 4810,
+    "known_output_tokens": 2458,
+    "output_tokens": 2458,
+    "summarizer_calls": 68,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-005->aging-006": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 3860,
+    "known_input_tokens": 3860,
+    "known_output_tokens": 2090,
+    "output_tokens": 2090,
+    "summarizer_calls": 55,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-006->aging-007": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 4258,
+    "known_input_tokens": 4258,
+    "known_output_tokens": 2637,
+    "output_tokens": 2637,
+    "summarizer_calls": 60,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-007->aging-008": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 4375,
+    "known_input_tokens": 4375,
+    "known_output_tokens": 4077,
+    "output_tokens": 4077,
+    "summarizer_calls": 63,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-008->aging-009": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 2549,
+    "known_input_tokens": 2549,
+    "known_output_tokens": 4040,
+    "output_tokens": 4040,
+    "summarizer_calls": 38,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-009->final-pre-close": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  }
+ },
+ "metering_phase_violation": false,
+ "policy_read": {
+  "lattice": {
+   "all_known": true,
+   "episodes": 120,
+   "input_tokens": 486340,
+   "output_tokens": 11789
+  },
+  "rag": {
+   "all_known": true,
+   "episodes": 120,
+   "input_tokens": 435967,
+   "output_tokens": 10887
+  }
+ },
+ "rag_lifecycle": {
+  "maintenance": {
+   "failed_calls": 0,
+   "input_tokens": 0,
+   "known_input_tokens": 0,
+   "known_output_tokens": 0,
+   "output_tokens": 0,
+   "summarizer_calls": 0,
+   "unknown_usage_calls": 0
+  },
+  "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+  "write": {
+   "failed_calls": 0,
+   "input_tokens": 0,
+   "known_input_tokens": 0,
+   "known_output_tokens": 0,
+   "output_tokens": 0,
+   "summarizer_calls": 0,
+   "unknown_usage_calls": 0
+  }
+ },
+ "schema": "dml.m12.policy-longhaul3.economics.v1",
+ "snapshots": {
+  "000-constructed": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "001-ingested": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-000": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-001": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 17315,
+    "known_input_tokens": 17315,
+    "known_output_tokens": 24836,
+    "output_tokens": 24836,
+    "summarizer_calls": 248,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-002": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 32084,
+    "known_input_tokens": 32084,
+    "known_output_tokens": 34123,
+    "output_tokens": 34123,
+    "summarizer_calls": 459,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-003": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 36864,
+    "known_input_tokens": 36864,
+    "known_output_tokens": 39085,
+    "output_tokens": 39085,
+    "summarizer_calls": 529,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-004": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 42162,
+    "known_input_tokens": 42162,
+    "known_output_tokens": 42950,
+    "output_tokens": 42950,
+    "summarizer_calls": 604,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-005": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 46972,
+    "known_input_tokens": 46972,
+    "known_output_tokens": 45408,
+    "output_tokens": 45408,
+    "summarizer_calls": 672,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-006": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 50832,
+    "known_input_tokens": 50832,
+    "known_output_tokens": 47498,
+    "output_tokens": 47498,
+    "summarizer_calls": 727,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-007": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 55090,
+    "known_input_tokens": 55090,
+    "known_output_tokens": 50135,
+    "output_tokens": 50135,
+    "summarizer_calls": 787,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-008": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 59465,
+    "known_input_tokens": 59465,
+    "known_output_tokens": 54212,
+    "output_tokens": 54212,
+    "summarizer_calls": 850,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "aging-009": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 62014,
+    "known_input_tokens": 62014,
+    "known_output_tokens": 58252,
+    "output_tokens": 58252,
+    "summarizer_calls": 888,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  },
+  "final-pre-close": {
+   "maintenance": {
+    "failed_calls": 0,
+    "input_tokens": 62014,
+    "known_input_tokens": 62014,
+    "known_output_tokens": 58252,
+    "output_tokens": 58252,
+    "summarizer_calls": 888,
+    "unknown_usage_calls": 0
+   },
+   "schema_version": "dml.m12.lifecycle-cost-ledger.v1",
+   "write": {
+    "failed_calls": 0,
+    "input_tokens": 0,
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "output_tokens": 0,
+    "summarizer_calls": 0,
+    "unknown_usage_calls": 0
+   }
+  }
+ }
+}

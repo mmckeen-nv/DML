@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional
@@ -67,6 +68,18 @@ class AgenticMemoryItem:
     promoted: bool = False  # Whether moved from scratch to durable
 
 
+class AgenticMemoryRejected(ValueError):
+    """Typed write rejection with machine-readable fields and diagnostics."""
+
+    def __init__(self, errors: List[str]):
+        self.errors = tuple(errors)
+        self.fields = tuple(
+            error.split("'")[1] if "'" in error else error.split()[0].rstrip(":")
+            for error in errors
+        )
+        super().__init__("; ".join(errors))
+
+
 class AgenticMemorySchema:
     """Schema validator for agentic memory entries."""
 
@@ -112,10 +125,21 @@ class AgenticMemorySchema:
             if not isinstance(provenance, dict):
                 errors.append("provenance must be a dict")
             else:
-                required = {"task_id", "step_id", "episode_id", "timestamp"}
-                missing = required - provenance.keys()
-                if missing:
-                    errors.append(f"Missing required provenance fields: {missing}")
+                for key in ("task_id", "step_id", "episode_id"):
+                    field_name = f"provenance.{key}"
+                    if key not in provenance:
+                        errors.append(f"Required field '{field_name}' missing")
+                    elif not isinstance(provenance[key], str) or not provenance[key].strip():
+                        errors.append(f"Invalid '{field_name}': expected a nonempty string")
+                if "timestamp" not in provenance:
+                    errors.append("Required field 'provenance.timestamp' missing")
+                else:
+                    timestamp = provenance["timestamp"]
+                    if (
+                        type(timestamp) not in (int, float)
+                        or not math.isfinite(timestamp)
+                    ):
+                        errors.append("Invalid 'provenance.timestamp': expected a finite number")
 
         # Outcome validation
         if "outcome" in meta and self.strict:
@@ -125,6 +149,22 @@ class AgenticMemorySchema:
                 errors.append(f"Invalid 'outcome': {meta['outcome']}")
 
         return len(errors) == 0, errors
+
+    def validate_or_raise(self, meta: Dict[str, Any], *, text: Any = None) -> None:
+        """Raise and log a typed rejection instead of silently dropping a write.
+
+        ``text`` is optional for compatibility with metadata-only callers. Ingest
+        paths should always pass it so empty content fails on the ``text`` field.
+        """
+        errors: List[str] = []
+        if text is not None and (not isinstance(text, str) or not text.strip()):
+            errors.append("Invalid 'text': expected a nonempty string")
+        _valid, validation_errors = self.validate(meta)
+        errors.extend(validation_errors)
+        if errors:
+            rejection = AgenticMemoryRejected(errors)
+            LOGGER.warning("Agentic memory rejected: %s", rejection)
+            raise rejection
 
     def make_action(self, text: str, meta: Optional[Dict] = None) -> Dict[str, Any]:
         """Create a memory entry for an action."""

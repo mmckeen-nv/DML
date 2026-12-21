@@ -1,0 +1,56 @@
+{
+  "schema_version": "dml.m15.track-c-artifact-v1",
+  "date": "2026-12-16",
+  "track": "M15 Track C — clause-2 served-token residual decomposition + trim",
+  "status": "pending independent review; not pushed",
+  "charter": "docs/m15-charter-2026-12-16.md",
+  "evidence": {
+    "episodes_jsonl_sha256": "64f522fa4c77e8f8b6b677fe7416fb2a1c11af8c11f2493de85780ba3f0c0177",
+    "queries_json_sha256": "3ef13a0b2e8a8186cfb012294dd66528532c119bc04bb2a67ee30057f7bc4c3a",
+    "source": "test@192.168.50.133:/home/test/dml-debug/m14-gate-longhaul5-20261215/attempt-1/ (sealed; sha-verified against the attempt SHA256SUMS and freeze record)",
+    "frozen_runner_source": "lh5-attempt-1/source/scripts/m12_longhaul/runner.py byte-identical to the pre-change checkout (diff-verified)"
+  },
+  "sealed_clause2": {
+    "lattice_served_read_tokens": 24528,
+    "rag_served_read_tokens": 29298,
+    "ratio": 1.1944716242661448,
+    "bar": 1.25,
+    "excess_tokens_over_bar": 1089.6
+  },
+  "decomposition_lattice": {
+    "primary": {"dispatches": 134, "items": 536, "served_tokens": 13992, "kind": "gists (4 hydrated of a 10-item plan)"},
+    "history": {"dispatches": 31, "items": 124, "served_tokens": 2847, "kind": "scoped include_quarantined retrieval"},
+    "lineage": {"dispatches": 31, "items": 310, "served_tokens": 7689, "kind": "level-0-born lineage records"},
+    "co_served_bytes": 0,
+    "lineage_in_target_records": 31,
+    "lineage_sibling_records": 279,
+    "lineage_records_ever_cited": 0,
+    "drilldown_wins_citing_history_leg": 12
+  },
+  "trim": {
+    "serving_plan": "gist-first-v3",
+    "semantics": "v2 + detail_drilldown lineage leg scoped to query-declared target_facts",
+    "projected_ratio_simulated_estimate": "1.664-1.668 (retained lineage component bounded char-proportional 728 / uniform-per-item 769 tokens; conservative)",
+    "fallback_exact_drop_leg": {"lattice_tokens": 16839, "ratio": 1.73989},
+    "mini_matrix_measured": {"v2_lineage_tokens": 162, "v3_lineage_tokens": 18, "v2_lattice_total": 1361, "v3_lattice_total": 1217, "dd_verdicts_answers": "byte-identical v2 vs v3"}
+  },
+  "finding_co_serve_inert": {
+    "observation": "0 co-serve appends; all 1326 sealed envelope gists gist_canonical_complete=false with empty canonical_coverage",
+    "root_cause": "_lineage_leaves leaf test `level <= 0` never holds at query time: _apply_decay raises level with decayed fidelity under both compaction policies, so archived level-0-born sources carry level > 0 (mini-store probe: record born level 0 archived at level 3) and the recursion into their empty summary_of returns no leaves",
+    "proposed_fix": "leaf-test on birth marker meta.abstracted_from is None (NOT shipped; pending review; requires re-projection if adopted)"
+  },
+  "validation": {
+    "test_m12_longhaul_runner": "46/46 (4 new Track C tests)",
+    "neighboring_suites": "m12 longhaul/freeze/metering/score-gate/clause2-rescope/summarizer-station + m11 longhaul/economics/runner: 172 green; m8 transport-native battery: 27/27",
+    "ruff": "clean on both touched files",
+    "mypy": "dml_core/daystrom_dml/services clean (66 files)",
+    "execution_tree": "~/.hermes/cache/scratch/m14-analysis/testtree (git archive HEAD + change, byte-verified identical to the checkout; iCloud eviction made the checkout unreadable mid-session)",
+    "environment": "DEVELOPER_DIR=/Library/Developer/CommandLineTools; venv ~/Library/Caches/dml-m8-venv; PYTHONPATH=dml_core; DML_SKIP_VENV_REEXEC=1; DYLD_LIBRARY_PATH=~/Library/Caches/dml-test-sqlite"
+  },
+  "changed_files": {
+    "dml_core/scripts/m12_longhaul/runner.py": "149fa0c63123c1b34b77caf17ddf40b08ec44e8e325717b41e24af62509f4179",
+    "dml_core/tests/test_m12_longhaul_runner.py": "8a77ccb469a84ad39f7e6383c8e5f37de92118404d2b4fe1221689a12e7860df"
+  },
+  "burn": "longhaul5 is burned for future gates by this decomposition (charter-anticipated; longhaul6 is the next set)",
+  "open_gates": ["v3 proposal pending independent review", "clause-1 holding under v3 is a longhaul6 gate measurement", "v2 co-serve leaf-resolution fix unshipped"]
+}

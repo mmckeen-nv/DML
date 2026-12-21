@@ -105,6 +105,34 @@ def test_no_success_never_produces_per_completed_task_cost():
     assert summary["known_tokens_per_completed_task"] is None
 
 
+def test_metered_maintenance_cost_threads_through_terminal():
+    events = final_events()
+    terminal = build_terminal(events, verdict(), status="completed", answer=ANSWER,
+                              latency_ms=8, retrieval_ms=0, maintenance_tokens=7)
+    assert terminal["maintenance_tokens"] == 7
+
+    summary = summarize_episode_outcomes([terminal])
+    assert summary["maintenance_tokens"] == 7
+    assert summary["known_maintenance_tokens"] == 7
+    assert summary["unknown_maintenance_tasks"] == 0
+    # Known maintenance participates in the exact total.
+    assert summary["total_tokens"] == terminal["input_tokens"] + terminal["output_tokens"] + 7
+
+
+def test_unknown_maintenance_stays_none_never_zero():
+    events = final_events()
+    terminal = build_terminal(events, verdict(), status="completed", answer=ANSWER,
+                              latency_ms=8, retrieval_ms=0, maintenance_tokens=None)
+    assert terminal["maintenance_tokens"] is None
+
+    summary = summarize_episode_outcomes([terminal])
+    assert summary["maintenance_tokens"] is None
+    assert summary["known_maintenance_tokens"] == 0
+    assert summary["unknown_maintenance_tasks"] == 1
+    # Unknown maintenance makes the exact token total unknown, not zero-filled.
+    assert summary["total_tokens"] is None
+
+
 def test_measured_failure_tokens_included_in_complete_cost():
     success = finish(final_events(task_id="success"))
     failure = finish(final_events(task_id="wrong-answer"), success=False)
@@ -134,7 +162,7 @@ def test_duplicate_terminals_and_mixed_execution_paths_cannot_be_pooled():
 @pytest.mark.parametrize("field,value", [
     ("input_tokens", False), ("output_tokens", -1), ("known_input_tokens", 3.0),
     ("latency_ms", float("nan")), ("retrieval_ms", float("inf")),
-    ("ttft_ms", 0), ("success", 1), ("maintenance_tokens", 1),
+    ("ttft_ms", 0), ("success", 1), ("maintenance_tokens", -1),
     ("unknown_output_calls", 1), ("usage_unknown", True),
 ])
 def test_invalid_or_falsely_complete_terminal_counters_rejected(field, value):

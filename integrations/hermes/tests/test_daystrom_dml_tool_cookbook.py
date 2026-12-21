@@ -35,7 +35,9 @@ def test_on_tool_result_ingests_compact_tool_cookbook_event(monkeypatch):
 
     assert len(calls) == 1
     args = calls[0]
-    assert args[:5] == ["ingest", "--kind", "action", "--session-id", "session-123"]
+    # M16 amendment 2: cookbook events land in the shared tenant cookbook scope
+    # (cross-session transfer); the originating session is provenance in meta.
+    assert args[:5] == ["ingest", "--kind", "action", "--session-id", "cookbook:tenant-a"]
     text = args[args.index("--text") + 1]
     assert "Tool cookbook event: terminal outcome=success" in text
     assert "python -m pytest tests/foo -q" in text
@@ -44,6 +46,7 @@ def test_on_tool_result_ingests_compact_tool_cookbook_event(monkeypatch):
 
     meta = json.loads(args[args.index("--meta") + 1])
     assert meta["memory_class"] == "tool_cookbook_event"
+    assert meta["origin_session_id"] == "session-123"
     assert meta["tool_name"] == "terminal"
     assert meta["tool_outcome"] == "success"
     assert meta["tool_success"] is True

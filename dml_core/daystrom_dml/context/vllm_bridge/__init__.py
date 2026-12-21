@@ -10,6 +10,11 @@ opportunistic and is not a controller authorization boundary.
   only the Python standard library and the dependency-light
   ``daystrom_dml.api_contracts`` helpers, so it is importable and testable on
   macOS/Windows without vLLM or torch installed.
+* :mod:`freeze` is the M18 Track B freeze-and-hoist seam (pure; no vLLM or
+  torch).  It imports the context-plane identity types, so — like
+  :mod:`connector` — it is NOT imported at package import time (the
+  context package's adapter surface would otherwise import-cycle); import
+  ``daystrom_dml.context.vllm_bridge.freeze`` directly.
 * :mod:`connector` imports vLLM and torch and is therefore dependency-gated:
   importing this package does not import the connector module.  Tests that
   exercise the connector stub the minimal vLLM modules explicitly.

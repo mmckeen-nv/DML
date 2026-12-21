@@ -90,7 +90,7 @@ def test_reader_receives_pinned_policy_and_success_never_reads_fallback():
         assert kwargs == {
             "tenant_id": "owner", "client_id": "client", "session_id": "session",
             "instance_id": "instance", "kinds": ("action",), "top_k": 7,
-            "strict_scope": True, "as_of": 50.0,
+            "strict_scope": True, "as_of": 50.0, "similarity_threshold": None,
         }
         assert eligible(record(1, expires_at=51.0))
         assert not eligible(record(2, expires_at=50.0))
