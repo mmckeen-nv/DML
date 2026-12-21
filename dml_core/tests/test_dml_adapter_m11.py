@@ -77,6 +77,12 @@ def _adapter(tmp_path, *, router=None, persistence=True, extra=None) -> DMLAdapt
         "dpm": {"enable": False, "include_in_context": False},
         "persistence": {"enable": persistence, "path": "dml_state.jsonl", "interval_sec": 0},
         "agentic_mode": {"enabled": True},
+        # F5 drill-down is fail-closed: these lattice tests exercise the
+        # lattice, not the RAG archive. The shipped default config.yaml enables
+        # a persistent faiss backend, so when faiss is installed it would
+        # auto-create one and make "no backends configured" false. Disable it
+        # explicitly so the fail-closed path is tested regardless of faiss.
+        "rag_store": {"enable": False},
     }
     if router is not None:
         config["router"] = router
