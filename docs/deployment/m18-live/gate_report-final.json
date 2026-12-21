@@ -1,0 +1,304 @@
+{
+  "seconds": 2400,
+  "requests": 1014,
+  "audited_gaps": 0,
+  "groups": {
+    "repair-preserve": {
+      "pairs": 179,
+      "prompt": 6607032,
+      "prefill": 867656,
+      "decode": 35260,
+      "fresh_repeat_bytes": 0
+    },
+    "short-or-protected": {
+      "pairs": 140,
+      "prompt": 3274210,
+      "prefill": 665442,
+      "decode": 33648,
+      "fresh_repeat_bytes": 0
+    },
+    "waiting": {
+      "pairs": 93,
+      "prompt": 2647225,
+      "prefill": 460617,
+      "decode": 28467,
+      "fresh_repeat_bytes": 0
+    },
+    "defer": {
+      "pairs": 41,
+      "prompt": 1122134,
+      "prefill": 25526,
+      "decode": 8080,
+      "fresh_repeat_bytes": 0
+    },
+    "None": {
+      "pairs": 8,
+      "prompt": 50614,
+      "prefill": 21974,
+      "decode": 1194,
+      "fresh_repeat_bytes": 0
+    },
+    "first-route": {
+      "pairs": 4,
+      "prompt": 102946,
+      "prefill": 83634,
+      "decode": 2528,
+      "fresh_repeat_bytes": 0
+    },
+    "reuse": {
+      "pairs": 4,
+      "prompt": 98566,
+      "prefill": 7446,
+      "decode": 428,
+      "fresh_repeat_bytes": 0
+    }
+  },
+  "actions": {
+    "repair-preserve": 406,
+    "short-or-protected": 292,
+    "waiting": 201,
+    "defer": 84,
+    "None": 19,
+    "first-route": 5,
+    "reuse": 6,
+    "head-change": 1
+  },
+  "served_folded": 12,
+  "action_disagreements": 0,
+  "folded_cases": [
+    {
+      "agent": "opencode-03",
+      "task": "job-001171",
+      "receipt": {
+        "at": "2026-12-18T00:48:36.122541+00:00",
+        "tests": {
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "reproduction_verified": true,
+        "domain_accepted": false,
+        "independent_measurements": false
+      },
+      "calls": [
+        {
+          "at": 1797554708.3400433,
+          "route": "beam",
+          "action": "first-route",
+          "removed": 29,
+          "source": 29599,
+          "sent": 12554,
+          "computed": 6138,
+          "net_growth": null,
+          "output": 320,
+          "accepted_after": true,
+          "post_acceptance": false
+        },
+        {
+          "at": 1797554825.9848955,
+          "route": "beam",
+          "action": "first-route",
+          "removed": 29,
+          "source": 36902,
+          "sent": 19873,
+          "computed": 13441,
+          "net_growth": null,
+          "output": 64,
+          "accepted_after": true,
+          "post_acceptance": false
+        },
+        {
+          "at": 1797554834.8482714,
+          "route": "beam",
+          "action": "reuse",
+          "removed": 29,
+          "source": 37197,
+          "sent": 20168,
+          "computed": 296,
+          "net_growth": 295,
+          "output": 80,
+          "accepted_after": true,
+          "post_acceptance": false
+        },
+        {
+          "at": 1797554855.1289659,
+          "route": "beam",
+          "action": "reuse",
+          "removed": 29,
+          "source": 37467,
+          "sent": 20438,
+          "computed": null,
+          "net_growth": 270,
+          "output": 92,
+          "accepted_after": true,
+          "post_acceptance": false
+        },
+        {
+          "at": 1797554864.5897362,
+          "route": "beam",
+          "action": "reuse",
+          "removed": 29,
+          "source": 37786,
+          "sent": 20757,
+          "computed": 325,
+          "net_growth": 319,
+          "output": 114,
+          "accepted_after": true,
+          "post_acceptance": false
+        },
+        {
+          "at": 1797554879.5610812,
+          "route": "beam",
+          "action": "reuse",
+          "removed": 29,
+          "source": 38078,
+          "sent": 21049,
+          "computed": 297,
+          "net_growth": 292,
+          "output": 87,
+          "accepted_after": true,
+          "post_acceptance": false
+        }
+      ]
+    },
+    {
+      "agent": "openclaw-03",
+      "task": "job-000428",
+      "receipt": {
+        "at": "2026-12-18T00:43:23.553634+00:00",
+        "tests": {
+          "tests": 5,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "reproduction_verified": true,
+        "domain_accepted": false,
+        "independent_measurements": false
+      },
+      "calls": [
+        {
+          "at": 1797554861.5304263,
+          "route": "beam",
+          "action": "first-route",
+          "removed": 44,
+          "source": 51775,
+          "sent": 34345,
+          "computed": 34313,
+          "net_growth": null,
+          "output": 1947,
+          "accepted_after": false,
+          "post_acceptance": true
+        }
+      ]
+    },
+    {
+      "agent": "openclaw-03",
+      "task": "job-000429",
+      "receipt": null,
+      "calls": [
+        {
+          "at": 1797555068.9090621,
+          "route": "beam",
+          "action": "head-change",
+          "removed": 20,
+          "source": 34254,
+          "sent": 20987,
+          "computed": null,
+          "net_growth": null,
+          "output": 55,
+          "accepted_after": false,
+          "post_acceptance": false
+        },
+        {
+          "at": 1797555205.4830806,
+          "route": "beam",
+          "action": "reuse",
+          "removed": 20,
+          "source": 43342,
+          "sent": 30075,
+          "computed": null,
+          "net_growth": 9088,
+          "output": 263,
+          "accepted_after": false,
+          "post_acceptance": false
+        },
+        {
+          "at": 1797555280.4454637,
+          "route": "beam",
+          "action": "reuse",
+          "removed": 20,
+          "source": 49859,
+          "sent": 36592,
+          "computed": 6528,
+          "net_growth": 6517,
+          "output": 147,
+          "accepted_after": false,
+          "post_acceptance": false
+        }
+      ]
+    },
+    {
+      "agent": "opencode-03",
+      "task": "job-001172",
+      "receipt": {
+        "at": "2026-12-18T00:58:36.740502+00:00",
+        "tests": {
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "reproduction_verified": true,
+        "domain_accepted": false,
+        "independent_measurements": false
+      },
+      "calls": [
+        {
+          "at": 1797555213.964688,
+          "route": "beam",
+          "action": "first-route",
+          "removed": 9,
+          "source": 41358,
+          "sent": 24244,
+          "computed": null,
+          "net_growth": null,
+          "output": 322,
+          "accepted_after": true,
+          "post_acceptance": false
+        }
+      ]
+    },
+    {
+      "agent": "opencode-03",
+      "task": "job-001173",
+      "receipt": null,
+      "calls": [
+        {
+          "at": 1797555782.9333758,
+          "route": "beam",
+          "action": "first-route",
+          "removed": 13,
+          "source": 72174,
+          "sent": 36174,
+          "computed": 29742,
+          "net_growth": null,
+          "output": 197,
+          "accepted_after": false,
+          "post_acceptance": false
+        }
+      ]
+    }
+  ],
+  "prep": {
+    "no-legal-cut": 75,
+    "ready": 38,
+    "small": 13
+  },
+  "outcomes": {
+    "case-accepted": 25,
+    "project-milestone-continuation": 25,
+    "private-user-repair-request": 18
+  }
+}

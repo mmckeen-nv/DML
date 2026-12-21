@@ -1,0 +1,124 @@
+{
+  "summary": {
+    "beam": {
+      "pairs": 2,
+      "gpu_pairs": 1,
+      "full": {
+        "correct": 2,
+        "stop": 2,
+        "gpu": [
+          4496
+        ],
+        "ttft": 8.826,
+        "seconds": 15.789,
+        "decode_tps": 23.7
+      },
+      "ref": {
+        "correct": 2,
+        "stop": 2,
+        "gpu": [
+          281
+        ],
+        "ttft": 9.514,
+        "seconds": 30.767,
+        "decode_tps": 12.42
+      }
+    },
+    "muse": {
+      "pairs": 0,
+      "gpu_pairs": 0
+    }
+  },
+  "observations": [
+    {
+      "at": 1797553501.6092582,
+      "seconds": 47.658,
+      "ttft": 9.667,
+      "prompt": 4251,
+      "output": 235,
+      "stop": "stop",
+      "model": "beam",
+      "cached": null,
+      "kind": "prime",
+      "case": 1,
+      "correct": true,
+      "req": 0,
+      "gpu": 4235
+    },
+    {
+      "at": 1797553559.5868075,
+      "seconds": 57.327,
+      "ttft": 18.806,
+      "prompt": 4513,
+      "output": 339,
+      "stop": "stop",
+      "model": "beam",
+      "cached": null,
+      "kind": "ref",
+      "case": 1,
+      "correct": true,
+      "req": 1,
+      "gpu": null
+    },
+    {
+      "at": 1797553574.580572,
+      "seconds": 14.343,
+      "ttft": 5.558,
+      "prompt": 8739,
+      "output": 201,
+      "stop": "stop",
+      "model": "beam",
+      "cached": null,
+      "kind": "full",
+      "case": 1,
+      "correct": true,
+      "req": 2,
+      "gpu": 4451
+    },
+    {
+      "at": 1797553585.1568742,
+      "seconds": 9.575,
+      "ttft": 0.685,
+      "prompt": 4249,
+      "output": 291,
+      "stop": "stop",
+      "model": "beam",
+      "cached": null,
+      "kind": "prime",
+      "case": 0,
+      "correct": true,
+      "req": 3,
+      "gpu": 4233
+    },
+    {
+      "at": 1797553603.0421414,
+      "seconds": 17.235,
+      "ttft": 12.094,
+      "prompt": 8736,
+      "output": 131,
+      "stop": "stop",
+      "model": "beam",
+      "cached": null,
+      "kind": "full",
+      "case": 0,
+      "correct": true,
+      "req": 4,
+      "gpu": 4496
+    },
+    {
+      "at": 1797553607.8989077,
+      "seconds": 4.206,
+      "ttft": 0.221,
+      "prompt": 4521,
+      "output": 191,
+      "stop": "stop",
+      "model": "beam",
+      "cached": null,
+      "kind": "ref",
+      "case": 0,
+      "correct": true,
+      "req": 5,
+      "gpu": 281
+    }
+  ]
+}
