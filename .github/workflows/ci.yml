@@ -518,6 +518,7 @@ jobs:
       - name: Qualify profile recovery on the measured test filesystem
         run: >-
           python -m pytest -p scripts.profile_recovery_evidence
+          -o faulthandler_timeout=120
           dml_core/tests/test_production_profile_recovery.py
           dml_core/tests/test_profile_recovery_campaign.py
           dml_core/tests/test_profile_storage_faults.py
