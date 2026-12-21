@@ -8,6 +8,24 @@ It gives agents durable recall, semantic compression, active continuity, operato
 
 ---
 
+## Current state (December 2026)
+
+The measurement program (M8–M18) is complete and green. Every claim below is backed by sealed evidence in `docs/` — nothing is asserted on unattested engines.
+
+**Proven, on fresh sealed workloads (five-clause gate PASS 5/5, `docs/m15-gate-longhaul6-2026-12-16.md`):**
+- The qualified policy drives the lattice to **parity-and-beyond** vs a RAG flood (lattice 108 vs rag 101 valid, zero-loss margin held)
+- **Served reads 1.55× cheaper** than the flood; corrections never blend (100% superseded rejection, three gates running); safety floors clean
+- **Pay-at-write economics actually pay**: the extractive-first compactor needs **zero model calls** for canonical content — maintenance 0 tokens/episode, break-even 0, lifecycle ratio 1.049 in the lattice's favor
+
+**New capabilities (live on the swarm):**
+- **Cookbook loop (M16)** — agents bank tool successes *and* gotchas into a shared, reinforcing book of knowledge (`integrations/hermes/plugins/daystrom_dml/`). Menus are bounded; recipes are structured with verbatim command provenance; reuse strengthens them, stale-following decays them.
+- **History gist-folding (M17)** — long sessions fold aged history into receipted, restorable gists at the KV-block boundary. Measured on the live swarm: **35–58% of long-session prefill eliminated**, zero model tokens on the fold path (`docs/m17-charter-2026-12-17.md`).
+- **The KV plane (M18)** — freeze-on-fold checkpoints KV via the cooperative vLLM connector; drill-restore reloads it **without recomputation** (`dml_core/daystrom_dml/context/`, `docs/m18-charter-2026-12-17.md`).
+
+**Deployment:** `docs/swarm-deployment-brief-2026-12-17.md` covers the 32-agent swarm (Hermes + OpenClaw + OpenCode), the v5 policy lane, and the topology rules. The working line is `codex/remote-vllm-candidate`; `main` carries the merged production line.
+
+---
+
 ## Why this matters
 
 Modern agents are powerful, but most of them still live turn-to-turn. They forget decisions, replay huge transcripts, pollute context with tool logs, and force users to say “remember when…” or “use the memory system…” before the agent behaves like a continuing collaborator.
