@@ -1,0 +1,216 @@
+{
+  "summary": {
+    "beam": {
+      "pairs": 0,
+      "gpu_pairs": 0
+    },
+    "muse": {
+      "pairs": 4,
+      "gpu_pairs": 2,
+      "full": {
+        "correct": 4,
+        "stop": 4,
+        "gpu": [
+          3558,
+          3558
+        ],
+        "ttft": 0.798,
+        "seconds": 9.427,
+        "decode_tps": 19.88
+      },
+      "ref": {
+        "correct": 4,
+        "stop": 4,
+        "gpu": [
+          258,
+          274
+        ],
+        "ttft": 0.732,
+        "seconds": 6.529,
+        "decode_tps": 34.59
+      }
+    }
+  },
+  "observations": [
+    {
+      "at": 1797553578.9078171,
+      "seconds": 2.248,
+      "ttft": 0.498,
+      "prompt": 3333,
+      "output": 71,
+      "stop": "stop",
+      "model": "muse",
+      "cached": null,
+      "kind": "prime",
+      "case": 0,
+      "correct": true,
+      "req": 0,
+      "gpu": 3333
+    },
+    {
+      "at": 1797553589.0202577,
+      "seconds": 9.462,
+      "ttft": 1.895,
+      "prompt": 6956,
+      "output": 172,
+      "stop": "stop",
+      "model": "muse",
+      "cached": null,
+      "kind": "full",
+      "case": 0,
+      "correct": true,
+      "req": 1,
+      "gpu": 3628
+    },
+    {
+      "at": 1797553597.3156986,
+      "seconds": 7.645,
+      "ttft": 1.683,
+      "prompt": 3592,
+      "output": 217,
+      "stop": "stop",
+      "model": "muse",
+      "cached": null,
+      "kind": "ref",
+      "case": 0,
+      "correct": true,
+      "req": 2,
+      "gpu": null
+    },
+    {
+      "at": 1797553600.042978,
+      "seconds": 1.726,
+      "ttft": 0.414,
+      "prompt": 3330,
+      "output": 53,
+      "stop": "stop",
+      "model": "muse",
+      "cached": null,
+      "kind": "prime",
+      "case": 1,
+      "correct": true,
+      "req": 3,
+      "gpu": 3330
+    },
+    {
+      "at": 1797553605.3813798,
+      "seconds": 4.688,
+      "ttft": 0.583,
+      "prompt": 3586,
+      "output": 121,
+      "stop": "stop",
+      "model": "muse",
+      "cached": null,
+      "kind": "ref",
+      "case": 1,
+      "correct": true,
+      "req": 4,
+      "gpu": 258
+    },
+    {
+      "at": 1797553617.0873587,
+      "seconds": 11.056,
+      "ttft": 0.427,
+      "prompt": 6950,
+      "output": 160,
+      "stop": "stop",
+      "model": "muse",
+      "cached": null,
+      "kind": "full",
+      "case": 1,
+      "correct": true,
+      "req": 5,
+      "gpu": 3558
+    },
+    {
+      "at": 1797553620.4419105,
+      "seconds": 2.353,
+      "ttft": 0.685,
+      "prompt": 3333,
+      "output": 61,
+      "stop": "stop",
+      "model": "muse",
+      "cached": null,
+      "kind": "prime",
+      "case": 2,
+      "correct": true,
+      "req": 6,
+      "gpu": 3333
+    },
+    {
+      "at": 1797553628.667765,
+      "seconds": 7.576,
+      "ttft": 0.432,
+      "prompt": 6955,
+      "output": 181,
+      "stop": "stop",
+      "model": "muse",
+      "cached": null,
+      "kind": "full",
+      "case": 2,
+      "correct": true,
+      "req": 7,
+      "gpu": null
+    },
+    {
+      "at": 1797553635.4949281,
+      "seconds": 6.177,
+      "ttft": 0.445,
+      "prompt": 3591,
+      "output": 201,
+      "stop": "stop",
+      "model": "muse",
+      "cached": null,
+      "kind": "ref",
+      "case": 2,
+      "correct": true,
+      "req": 8,
+      "gpu": 263
+    },
+    {
+      "at": 1797553638.5357616,
+      "seconds": 2.04,
+      "ttft": 0.402,
+      "prompt": 3328,
+      "output": 67,
+      "stop": "stop",
+      "model": "muse",
+      "cached": null,
+      "kind": "prime",
+      "case": 3,
+      "correct": true,
+      "req": 9,
+      "gpu": 3328
+    },
+    {
+      "at": 1797553646.7916498,
+      "seconds": 7.606,
+      "ttft": 0.218,
+      "prompt": 3586,
+      "output": 267,
+      "stop": "stop",
+      "model": "muse",
+      "cached": null,
+      "kind": "ref",
+      "case": 3,
+      "correct": true,
+      "req": 10,
+      "gpu": 274
+    },
+    {
+      "at": 1797553657.0546966,
+      "seconds": 9.613,
+      "ttft": 0.439,
+      "prompt": 6950,
+      "output": 177,
+      "stop": "stop",
+      "model": "muse",
+      "cached": null,
+      "kind": "full",
+      "case": 3,
+      "correct": true,
+      "req": 11,
+      "gpu": 3558
+    }
+  ]
+}
