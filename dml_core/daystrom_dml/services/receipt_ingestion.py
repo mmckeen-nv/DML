@@ -283,8 +283,15 @@ def append_receipted(journal: JournalStateStore, *, request: dict, request_diges
                     raise ReceiptCommitRejected("Receipt commit failed and no receipt is present") from exc
                 receipt = resolved
             try:
-                committed_revision, committed_payload = journal.read_snapshot()
-                hydrate(committed_revision, committed_payload)
+                # The commit just succeeded. For a fresh commit the durable
+                # state is exactly the payload we built (record appended) at
+                # revision + 1 — no need to re-read and re-hash the whole
+                # journal (the O(n^2) hot path in bulk ingestion). For an
+                # idempotent prior receipt the runtime cache is already
+                # correct, so a refresh is unnecessary either way.
+                journal.refresh_revision()
+                if receipt["revision"] == revision + 1:
+                    hydrate(revision + 1, payload)
             except Exception as exc:
                 # A valid durable receipt remains success when cache refresh
                 # fails. Mark runtime degradation and let a later read recover.
