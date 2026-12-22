@@ -439,6 +439,15 @@ class JournalStateStore:
         """Revision of the last snapshot read or successfully committed here."""
         return self._revision
 
+    def refresh_revision(self) -> int:
+        """Refresh the cached revision from the durable state without a full
+        snapshot re-validation. Cheap; used after a commit whose fault hook
+        raised before the in-memory cache was updated."""
+        with self._connect() as connection:
+            row = connection.execute("SELECT revision FROM state WHERE id=1").fetchone()
+        self._revision = row[0] if row else 0
+        return self._revision
+
     def stamp(self) -> tuple[int, int]:
         with self._connect() as connection:
             connection.execute("BEGIN")
